@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 安装 pytest
+        run: python -m pip install --upgrade pip pytest
+      - name: 单元 + 场景（pytest）
+        working-directory: goal-kit
+        run: python -m pytest
+      - name: 不依赖 pytest 的自测（保底）
+        working-directory: goal-kit
+        run: python tests/selftest.py

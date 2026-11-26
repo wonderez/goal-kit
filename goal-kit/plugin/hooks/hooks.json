@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CODEBUDDY_PLUGIN_ROOT}/hooks/goal_gate.py\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

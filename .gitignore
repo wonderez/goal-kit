@@ -1,0 +1,16 @@
+# WorkBuddy 本地状态（memory / 会话缓存）
+.workbuddy/
+
+# 钩子运行时状态
+.goal-state/
+*.lock
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 备份与临时文件
+*.bak-*
+*.tmp
+.DS_Store

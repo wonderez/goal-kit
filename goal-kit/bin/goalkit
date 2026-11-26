@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# goalkit 入口：定位自身，转发给 hooks/gk_cli.py
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+PY="${GOALKIT_PYTHON:-python3}"
+command -v "$PY" >/dev/null 2>&1 || PY=python
+exec "$PY" "$ROOT/hooks/gk_cli.py" "$@"
