@@ -1297,6 +1297,29 @@ def case_unlimited_sysmsg():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def case_task_hint():
+    """任务镜像缺失时，拦截理由要提醒 /goal tasks；补全后不再提醒。"""
+    d = tempfile.mkdtemp(prefix="goal-th-")
+    try:
+        path = make_goal(d)
+        blocked, out = stop(d)
+        check("任务镜像：缺失时提醒", blocked and "任务面板还缺" in out, out[:300])
+
+        c = open(path, encoding="utf-8").read().replace(
+            "（可选：把验收项挂到任务列表，格式 `- [T3] 验收项 1`，`--check` 会统计覆盖率）",
+            "- [T1] 验收项 1\n- [T2] 验收项 2\n- [T3] 验收项 3")
+        open(path, "w", encoding="utf-8", newline="\n").write(c)
+        blocked, out = stop(d)
+        check("任务镜像：补全后不再提醒", blocked and "任务面板还缺" not in out, out[:300])
+
+        c = c.replace("task_mirror: true", "task_mirror: false")
+        open(path, "w", encoding="utf-8", newline="\n").write(c)
+        blocked, out = stop(d)
+        check("任务镜像：可关闭提醒", blocked and "任务面板还缺" not in out, out[:200])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def case_sysmsg_title():
     """systemMessage 是"胶囊"格式：◐ 目标 · 轮次 · N 项待办，长目标要截断。"""
     d = tempfile.mkdtemp(prefix="goal-st-")
@@ -1727,6 +1750,7 @@ if __name__ == "__main__":
     case_allow_log()
     case_doctor_state_files()
     case_archive_merge()
+    case_task_hint()
     case_sysmsg_title()
     print("")
     if FAILED:

@@ -13,6 +13,7 @@ strict_evidence: false
 gate_required: false
 strict_decomposition: false
 strict_close: true
+task_mirror: true
 auto_note_keep: 5
 evidence_hash: ""
 stall_count: 0
@@ -91,6 +92,7 @@ strict_evidence 开（true）后，勾选项里的命令 / 文件名 / 数字必
 gate_required 开（true）后，验收命令不全绿不得收口
 strict_decomposition 开（true）后，验收项含"全部/所有/每个"等全称量词会被拦，必须先拆成原子项
 strict_close 开（true）后，手写 status: done 会被按证据重判；不通过就退回 active
+task_mirror 开（true）后，`## 任务映射` 没建全时拦截理由会提醒跑 `/goal tasks`；宿主没有任务工具就改成 false
 auto_note_keep 填 N 表示自动记录只留最近 N 行（全量在 .goal-state/rounds.jsonl；0 = 全留）
 workspace 填作业目录（绝对路径）——账本在 A、实际产出在 B 时，verify/门禁在 B 里执行
 追加验收项时：先写证据行，再勾选；反过来会被证据对账拦住

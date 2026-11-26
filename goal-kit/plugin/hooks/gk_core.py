@@ -152,6 +152,10 @@ def decide(path, sid, event, dry=False):
     ctx["gaps"] = [g[:40] for g in gaps[:3]]
     ctx["boundary"] = first_line(body, "边界")
     ctx["tasks"] = task_pairs(body)
+    ctx["task_total"] = ctx["opened"] + ctx["checked"]
+    # 任务面板镜像没建全时，在拦截理由里提醒一次（可用 task_mirror:false 关掉）
+    ctx["task_hint"] = bool(ctx["task_total"] and len(ctx["tasks"]) < ctx["task_total"]
+                            and fget(fm, "task_mirror", "true").lower() in truthy)
 
     # ---- 便宜闸门优先，避免为不接管的账本付 transcript 解析成本 ----
     stop_flag = os.path.join(os.path.dirname(os.path.abspath(path)), STATE_DIR, "STOP")
@@ -354,6 +358,9 @@ def build_reason(ctx, round_no=None):
         parts.append("缺口（%d 项未完成）：%s。" % (ctx["total_open"], "；".join(ctx["gaps"])))
     if ctx.get("boundary"):
         parts.append("边界（不许破坏）：%s。" % ctx["boundary"])
+    if ctx.get("task_hint"):
+        parts.append("任务面板还缺 %d 条镜像（%d/%d）：先跑 `/goal tasks` 建一下；不建不影响判定。"
+                     % (ctx["task_total"] - len(ctx["tasks"]), len(ctx["tasks"]), ctx["task_total"]))
     if ctx["retry"] > 0 and ctx["streak"] >= ctx["retry"]:
         parts.append("同一调用已连续失败 %d 次：换参数或换工具，别原样重试。" % ctx["streak"])
     parts.append("把本轮实际产出写进「证据」，没有新证据不得标记完成。")
