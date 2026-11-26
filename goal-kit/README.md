@@ -300,6 +300,25 @@ rm .goal-state/STOP        # 恢复
 
 回放依据与完整方案：`docs/IMPROVEMENT-PLAN-2026-11-26.md`。
 
+## v1.11.0：拆开、可测、可打包
+
+v1.10.0 之前所有判定都在一个 1138 行的 `goal_gate.py` 里。现在按职责拆开，行为不变（209 条场景断言全过）：
+
+| 文件 | 职责 | 行数 |
+| --- | --- | --- |
+| `hooks/goal_gate.py` | 入口：argv 分发 + Stop 主流程 | ~130 |
+| `hooks/gk_core.py` | 判定：定位账本 / 八道闸门 / 理由 / 落盘 | ~520 |
+| `hooks/gk_ops.py` | 执行：验收命令、逐条 verify、工作目录 | ~110 |
+| `hooks/gk_report.py` | 报告：`--status` / `--check` / `--doctor` | ~470 |
+| `hooks/gk_archive.py` | `goalkit archive`：多段账本合并 | ~150 |
+
+配套：
+
+- **`goalkit archive`**：把「验收项（第一轮…第六轮）」合并成单段，旧段压成 `## 归档` 一行，说明文字保留，改前备份。实测 Horror：6 段 → 1 段，53 KB → 44 KB。
+- **pytest**：`python -m pytest` 跑 85 项（74 个场景 + 11 个纯函数单测），`selftest.py` 仍可独立跑。
+- **CI**：`.github/workflows/ci.yml`，Windows + Ubuntu × Python 3.9/3.12。
+- **打包**：`python build.py` 生成 `goal-kit.zip`，版本只从 `pyproject.toml` 读，重复打包可复现。
+
 ## 逐条可执行验收（v1.9.0，最可靠的收口方式）
 
 在验收项末尾挂一行命令，收口时钩子逐条真实执行：
