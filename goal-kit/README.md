@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.11.0。
+纯 Python 标准库，零依赖。当前版本 1.12.0。
 
 ## 文档地图
 
@@ -36,7 +36,7 @@
 | `templates/GOAL.md` | 账本模板 |
 | `install.py` | 安装 / 卸载 / dry-run（8 个文件） |
 | `tests/selftest.py` | 场景自测，不需要 WorkBuddy 就能验 |
-| `tests/test_pytest.py` · `tests/test_units.py` | pytest 入口与纯函数单测（84 项） |
+| `tests/test_pytest.py` · `tests/test_units.py` | pytest 入口与纯函数单测（86 项） |
 | `build.py` | 打 zip（排除缓存/状态，版本取 pyproject） |
 | `plugin/` | 插件形态，见其 README |
 
@@ -196,10 +196,26 @@ Stop 钩子 → 找账本（cwd 向上 4 级 / GOALS/*.md）→ 读账本 + 增�
 未收口 且 未超轮次/时间 且 本轮有真动作 且 未触发熔断
         ↓
 {"decision": "block", "reason": "第 7/50 轮…缺口…边界…",
- "systemMessage": "goal 7/50 · 剩 43 轮 · 未勾 3"}
+ "systemMessage": "◐ 清空 B5 文案队列 · 7/50 · 3 项待办"}
         ↓
 Agent 被迫继续；用户界面同时看到一行进度
 ```
+
+## 目标追踪 UI：任务镜像 + 一行胶囊（v1.12.0）
+
+宿主那条"2 个后台任务运行中"的胶囊只认 `run_in_background` 的真实进程，**没有外部注入入口**
+（`ConversationBackgroundTasks` 只由工具入参 + `terminal_update` 喂数据）。所以不复用它，
+改成两个原生位置的组合，零侵入：
+
+| 位置 | 谁写 | 形态 |
+| --- | --- | --- |
+| 原生任务面板 | agent 在勾选时 `TaskCreate` / `TaskUpdate` | 条目级勾选 + 进行中状态，可展开 |
+| `systemMessage` | 钩子每轮 | 一行：`◐ <目标前 16 字> · 7/50 · 3 项待办` |
+
+- 任务是**镜子**：账本仍是唯一判定依据，任务与账本冲突时改任务，不改账本。
+- 验收项 ≤12 条一条建一个任务；>12 条按批建（每 10 条一组），避免面板爆炸。
+- 宿主没有任务工具时自动跳过，推进不受影响。
+- 方案对比与可交互原型：仓库根目录 `goal-ui-proposal.html`。
 
 ## 十条护栏
 
@@ -302,7 +318,7 @@ rm .goal-state/STOP        # 恢复
 
 ## v1.11.0：拆开、可测、可打包
 
-v1.10.0 之前所有判定都在一个 1138 行的 `goal_gate.py` 里。现在按职责拆开，行为不变（209 条场景断言全过）：
+v1.10.0 之前所有判定都在一个 1138 行的 `goal_gate.py` 里。现在按职责拆开，行为不变（221 条场景断言全过）：
 
 | 文件 | 职责 | 行数 |
 | --- | --- | --- |

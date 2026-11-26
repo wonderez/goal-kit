@@ -57,6 +57,12 @@ def find_goal(event):
     files = find_goal_files(event)
     return files[0] if files else None
 
+def short_goal(text, limit=16):
+    """systemMessage 里的一行标题：压平空白、超长截断。"""
+    t = " ".join((text or "").split())
+    return t if len(t) <= limit else t[:limit] + "…"
+
+
 def round_record(ctx, kind):
     fresh = ctx.get("fresh") or []
     return {"at": int(time.time()), "session": ctx.get("sid", ""),

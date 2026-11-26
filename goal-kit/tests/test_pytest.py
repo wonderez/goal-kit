@@ -32,7 +32,7 @@ CASES = [
     "case_item_verify", "case_check_verify_display", "case_strict_decomp", "case_rounds_log",
     "case_auto_keep", "case_check", "case_baseline", "case_cursor_shared", "case_multi_section",
     "case_archive_subsection", "case_evidence_empty_partial", "case_close_verify",
-    "case_allow_log", "case_doctor_state_files", "case_archive_merge",
+    "case_allow_log", "case_doctor_state_files", "case_archive_merge", "case_sysmsg_title",
 ]
 
 

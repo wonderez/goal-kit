@@ -1292,7 +1292,25 @@ def case_unlimited_sysmsg():
     try:
         make_goal(d, max_rounds=0)
         blocked, out = stop(d)
-        check("systemMessage：不限轮次文案", blocked and "不限" in out and "∞" in out, out[:200])
+        check("systemMessage：不限轮次文案", blocked and "∞" in out and "剩 0" not in out, out[:200])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def case_sysmsg_title():
+    """systemMessage 是"胶囊"格式：◐ 目标 · 轮次 · N 项待办，长目标要截断。"""
+    d = tempfile.mkdtemp(prefix="goal-st-")
+    try:
+        path = make_goal(d)
+        c = open(path, encoding="utf-8").read().replace(
+            "goal: 待填写：一句话说清要交付什么",
+            "goal: 清空 B5 文案队列：562 项目 / 3,166 幕全部落盘，候选 562→0")
+        open(path, "w", encoding="utf-8", newline="\n").write(c)
+        blocked, out = stop(d)
+        msg = json.loads(out).get("systemMessage", "") if out else ""
+        check("胶囊：以 ◐ 开头", blocked and msg.startswith("◐ "), msg)
+        check("胶囊：带轮次与待办数", "1/50" in msg and "3 项待办" in msg, msg)
+        check("胶囊：长目标被截断", "…" in msg and len(msg) < 50, msg)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -1709,6 +1727,7 @@ if __name__ == "__main__":
     case_allow_log()
     case_doctor_state_files()
     case_archive_merge()
+    case_sysmsg_title()
     print("")
     if FAILED:
         print("%d 项失败：%s" % (len(FAILED), ", ".join(FAILED)))

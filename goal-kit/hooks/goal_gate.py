@@ -30,8 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from gk_core import (allow, append_line, auto_note, build_reason, decide, find_goal_files,
                          is_user_scope_copy, log_allow, persist, project_hook_present,
-                         round_record)
-    from gk_report import check_mode, doctor_mode, left_text, rounds_text, status_mode
+                         round_record, short_goal)
+    from gk_report import check_mode, doctor_mode, rounds_text, status_mode
     from gk_state import append_round_log
 except Exception:
     sys.exit(0)
@@ -116,9 +116,9 @@ def main():
     emit({
         "decision": "block",
         "reason": reason,
-        "systemMessage": "goal %s · 剩 %s · 未勾 %d"
-                         % (rounds_text(chosen["used"], chosen["max_rounds"]),
-                            left_text(chosen["used"], chosen["max_rounds"]), chosen["opened"]),
+        "systemMessage": "◐ %s · %s · %d 项待办"
+                         % (short_goal(chosen["goal"]),
+                            rounds_text(chosen["used"], chosen["max_rounds"]), chosen["opened"]),
     })
 
 if __name__ == "__main__":
