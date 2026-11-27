@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.16.0。
+纯 Python 标准库，零依赖。当前版本 1.17.0。
 
 ## 快速开始（5 分钟）
 
@@ -42,6 +42,7 @@
 
 | 版本 | 主要变化 |
 | --- | --- |
+| v1.17 | `goalkit inject`：把进度注入输入框工具栏（CDP） |
 | v1.16 | 高 DPI 清晰渲染 + 阿里系字体 + 环形进度图标 |
 | v1.15 | 面板可视化配置（`--config` / 右键）+ 配置热加载 |
 | v1.14 | 面板 `--auto` 自动出现、`--install` 开机自启、单实例 |
@@ -317,6 +318,28 @@ v1.16 起在创建任何窗口前调 `SetProcessDpiAwarenessContext(PER_MONITOR_
 
 验证方式：`PrintWindow` 抓窗口自身位图（本机 `ImageGrab`/BitBlt 抓不到自建 Tk 窗口），
 在 200% 下检查像素边界是否锐利、文字是否溢出。
+
+## 嵌入输入框：`goalkit inject`（v1.17.0，可选）
+
+WorkDaddy 证明了这条路：**不改进程、不改安装包**，用 `--remote-debugging-port=9222` 连渲染进程，
+`Runtime.evaluate` 挂自己的 DOM。goal-kit 用同样方式放一个小胶囊：
+
+```bash
+goalkit inject            # 注入并每 3 秒刷新
+goalkit inject --once     # 注入一次（调试）
+goalkit inject --remove   # 移除注入的节点
+```
+
+| 项 | 实现 |
+| --- | --- |
+| 位置 | `.cr-input-toolbar__left`，与「+ / main / 允许完全访问」同一行，26px 高 |
+| 内容 | `◐ 5/50 · 0 项`；hover 出卡片：目标、第 N/50 轮、已勾、证据条数、前 6 条、下一步 |
+| 隔离 | 节点前缀 `gks-`；退出或 `--remove` 只删自己的；不碰 WorkDaddy 的 `.wbs-*` |
+| 兜底 | 端口不在（正常启动）→ 报错退出，底部窄条仍在 |
+
+**安全边界**：9222 是本机调试端口，任何本机程序连上就能在渲染进程执行任意 JS（等同登录态）。
+只在需要时开启，不写进开机自启；不对外暴露。宿主升级改 DOM 时挂载会失败，脚本静态退化，不破坏宿主。
+注入方式借鉴 WorkDaddy（AGPL-3.0）的思路，未复制其代码。
 
 ## 十条护栏
 

@@ -210,3 +210,28 @@ def test_strip_parts_states(tmp_path):
     _write_goal(str(tmp_path / "c"), items=("- [x] 唯一项",), goal="待收口目标")
     parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "c")]))
     assert parts["state"] == "pending" and parts["progress"] == "1/1 · 待收口"
+
+
+# ---------- inject（CDP 注入的数据层） ----------
+
+def test_inject_payload(monkeypatch):
+    import gk_inject
+    fake = {"goals": [{"path": "p", "goal": " 目标 A ", "used": 3, "max_rounds": 20,
+                       "checked": 2, "total": 5, "status": "active", "evidence": 4,
+                       "next": "继续", "items": [{"t": "a", "done": True}]}],
+            "driver": "p", "active": 1}
+    monkeypatch.setattr(gk_inject, "collect", lambda roots: fake)
+    d = gk_inject.payload(["x"])
+    assert d["title"] == "目标 A" and d["left"] == 3 and d["items"][0]["done"] is True
+    monkeypatch.setattr(gk_inject, "collect", lambda roots: {"goals": [], "driver": None, "active": 0})
+    assert gk_inject.payload(["x"])["total"] == 0
+
+
+def test_cdp_pick_page(monkeypatch):
+    import gk_cdp
+    monkeypatch.setattr(gk_cdp, "targets", lambda port=9222: [
+        {"type": "page", "title": "设置", "url": "file:///x?windowKind=settings"},
+        {"type": "page", "title": "WorkBuddy", "url": "file:///index.html"},
+        {"type": "other", "title": "WorkBuddy", "url": "ws://x"},
+    ])
+    assert gk_cdp.pick_page()["title"] == "WorkBuddy"

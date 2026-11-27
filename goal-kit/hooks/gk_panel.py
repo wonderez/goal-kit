@@ -16,12 +16,13 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from gk_ledger import (evidence_lines, fget, items_body, open_items, checked_items,
+from gk_ledger import (ITEM_ANY, evidence_lines, fget, items_body, open_items, checked_items,
                        section, split_front)
 from gk_state import load_state
 
@@ -91,6 +92,11 @@ def read_goal(path):
     opened, checked = open_items(body), checked_items(body)
     queue = [ln.strip().lstrip("-* ").strip() for ln in section(body, "下一步").splitlines()
              if ln.strip() and not ln.startswith(("（", "例：", "例如"))]
+    items = []
+    for ln in items_body(body).splitlines():
+        m = re.match(ITEM_ANY, ln)
+        if m:
+            items.append({"t": m.group(1).strip()[:60], "done": "[x]" in ln[:8].lower()})
     return {
         "path": os.path.abspath(path),
         "goal": fget(fm, "goal", "（未填写）"),
@@ -104,6 +110,7 @@ def read_goal(path):
         "evidence": evidence_lines(body),
         "next": queue[0] if queue else "推进下一个未勾选的验收项",
         "queue": len(queue),
+        "items": items,
         "last_round_at": _last_round(path),
         "mtime": int(os.path.getmtime(path)),
     }
