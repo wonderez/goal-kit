@@ -118,6 +118,19 @@ def _scan(force=False):
     return index
 
 
+def latest(within=600):
+    """最近活跃会话的 cwd（jsonl mtime 最新且在时间窗内）。"""
+    _scan()
+    best = None
+    now = time.time()
+    for _p, (mt, parsed) in _CACHE["files"].items():
+        if not parsed or now - mt > within:
+            continue
+        if best is None or mt > best[0]:
+            best = (mt, parsed[1])
+    return best[1] if best else None
+
+
 def resolve(title, project=""):
     """标题（+项目名）→ (绝对目录, 来源)。来源只有 session / miss。"""
     title = (title or "").strip()

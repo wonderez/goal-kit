@@ -185,13 +185,21 @@ def _alive(pid):
     return False
 
 
-def _already_running():
-    """用 pid 文件判存活（互斥体在句柄继承时会假阳性，已弃用）。"""
+_LOCK = {"f": None}
+
+
+def _acquire_lock():
+    """文件锁：进程退出自动释放，避免 pid 复用造成的假阳性。"""
+    if os.name != "nt":
+        return True
     try:
-        pid = int(open(_pid_path(), encoding="utf-8").read().strip())
+        import msvcrt
+        f = open(_pid_path() + ".lock", "a+")
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        _LOCK["f"] = f
+        return True
     except Exception:
         return False
-    return _alive(pid)
 
 
 def _pid_path():
@@ -240,8 +248,26 @@ def project_hint(c):
     return context(c).get("project", "")
 
 
+def pointer(max_age=600):
+    """钩子在每次 Stop 写下所在目录：最可靠的"当前会话"信号。"""
+    try:
+        path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-current.json")
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if time.time() - float(d.get("ts") or 0) <= max_age:
+            cwd = d.get("cwd") or ""
+            if cwd and os.path.isdir(cwd):
+                return os.path.normpath(cwd)
+    except Exception:
+        pass
+    return None
+
+
 def resolve_dir(ctx, roots):
-    """返回 (目录, 来源)：session → roots → miss。"""
+    """返回 (目录, 来源)：current → session → roots → miss。"""
+    cur = pointer()
+    if cur:
+        return cur, "current"
     title = ctx.get("title") or ""
     project = ctx.get("project") or ""
     if title:
@@ -455,7 +481,7 @@ def main(argv=None):
             roots.append(r)
     if args.once:
         return run_once(args.port, roots)
-    if _already_running():
+    if not _acquire_lock():
         print("已有一个注入器在跑")
         return 0
     serve(args.port, roots, max(1.0, args.interval))

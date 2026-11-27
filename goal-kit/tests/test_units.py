@@ -325,3 +325,27 @@ def test_sessions_disambiguate_by_project(tmp_path, monkeypatch):
     gk_sessions._CACHE.update({"at": 0.0, "files": {}})
     cwd, _ = gk_sessions.resolve("同名会话", "beta")
     assert os.path.normcase(cwd) == os.path.normcase(str(b))
+
+
+def test_remember_cwd(tmp_path, monkeypatch):
+    import goal_gate
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    goal_gate.remember_cwd({"cwd": "D:/demo/proj"})
+    p = tmp_path / ".workbuddy" / "goalkit-current.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    assert d["cwd"].replace("\\", "/").endswith("demo/proj") and d["ts"] > 0
+
+
+def test_resolve_prefers_pointer(tmp_path, monkeypatch):
+    import time
+    import gk_inject
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    proj = tmp_path / "A"
+    proj.mkdir()
+    p = tmp_path / ".workbuddy" / "goalkit-current.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"cwd": str(proj), "ts": time.time()}), encoding="utf-8")
+    assert gk_inject.pointer() == str(proj)
+    assert gk_inject.resolve_dir({"title": "whatever", "project": ""}, []) == (str(proj), "current")

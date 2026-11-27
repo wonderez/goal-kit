@@ -42,6 +42,23 @@ def emit(payload):
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     sys.stdout.buffer.flush()
 
+def remember_cwd(event):
+    """记录本次 Stop 所在的真实目录；注入器用它判断"当前是哪个会话"。
+    只写 cwd 与时间戳，不碰对话内容；失败静默。"""
+    try:
+        cwd = (event.get("cwd") or os.getcwd() or "").strip()
+        if not cwd:
+            return
+        path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-current.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"cwd": os.path.normpath(cwd), "ts": time.time()}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def main():
     argv = sys.argv[1:]
     if "--status" in argv:
@@ -60,6 +77,7 @@ def main():
     except Exception:
         event = {}
 
+    remember_cwd(event)
     files = find_goal_files(event)
     if not files:
         allow()
