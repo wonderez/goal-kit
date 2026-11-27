@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.13.0。
+纯 Python 标准库，零依赖。当前版本 1.14.0。
 
 ## 文档地图
 
@@ -230,11 +230,14 @@ goalkit panel --taskbar    # 只更新任务栏进度（无窗口）
 goalkit panel --once       # 打印一次，立刻退出
 goalkit panel --json       # 机读快照（其它渲染器复用）
 goalkit panel --watch D:/作品/mind --watch D:/作品/Horror   # 多项目
+goalkit panel --auto          # 有 active 目标才显示，收口后自动隐藏
+goalkit panel --install --watch D:/作品 --watch D:/10_Projects   # 开机自启 + 立即拉起
+goalkit panel --uninstall     # 移除自启与配置
 ```
 
 | 面 | 表现 | 说明 |
 | --- | --- | --- |
-| 底部窄条 | 屏幕底部一行 `◐ 目标 · 7/50 · 3 项待办`，点开看清单，可拖动 | 无边框、置顶；默认常驻，`--autohide` 仅在 WorkBuddy 前台显示 |
+| 底部窄条 | 屏幕底部一行 `◐ 目标 · 7/50 · 3 项待办`，点开看清单，可拖动 | 无边框、置顶；`--auto` 有 active 目标才出现，收口后自动隐藏 |
 | 任务栏进度 | WorkBuddy 图标上的进度条 + 悬停提示 | Windows 专用；多目标显示"最近驱动"的那个，数量写进提示 |
 
 规则与边界：
@@ -244,6 +247,9 @@ goalkit panel --watch D:/作品/mind --watch D:/作品/Horror   # 多项目
 - **任务栏只认窗口**：`ITaskbarList3/4` 每个窗口一个进度值，多窗口各自显示自己的目标。
 - Windows 上优先用 `ITaskbarList4`（继承 v3）；部分系统 v3 的 IID 会 `E_NOINTERFACE`，代码自动回退。
 - 非 Windows：窄条可用，任务栏自动跳过。
+- **自动打开**：`--install` 写一个启动项（`%APPDATA%\...\Startup\goalkit-panel.cmd`）+ 配置 `~/.workbuddy/goalkit-panel.json`，登录后以 `--auto` 常驻；没有 active 目标时不显示，有目标才出现。单实例互斥体防重复。卸载：`--uninstall`。
+- 常驻实例从 `~/.workbuddy/goalkit-panel.json` 读监视目录；手动 `goalkit panel` 只看当前目录 + `--watch`。
+- 启动项是纯 ASCII 的 `.cmd`（`start "" pythonw ... --auto`），中文目录只写在 JSON 配置里，避免代码页问题。
 
 ## 十条护栏
 

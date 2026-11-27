@@ -39,13 +39,27 @@ AMBER = "#e0a04a"
 
 # ---------- 数据 ----------
 
-def _goal_files(root):
+def _goal_files(root, depth=1):
+    """root 下的账本：根目录 GOAL.md / GOALS/*.md；再往下扫一层子项目。"""
     root = os.path.abspath(root)
+    out = []
     single = os.path.join(root, "GOAL.md")
-    out = [single] if os.path.isfile(single) else []
+    if os.path.isfile(single):
+        out.append(single)
     gdir = os.path.join(root, "GOALS")
     if os.path.isdir(gdir):
         out += sorted(os.path.join(gdir, n) for n in os.listdir(gdir) if n.endswith(".md"))
+    if depth > 0:
+        try:
+            subs = sorted(os.listdir(root))
+        except OSError:
+            subs = []
+        for name in subs:
+            if name.startswith((".", "_")) or name in ("node_modules", "__pycache__"):
+                continue
+            sub = os.path.join(root, name)
+            if os.path.isdir(sub):
+                out += _goal_files(sub, depth - 1)
     return out
 
 
@@ -116,6 +130,131 @@ def collect(roots):
         "driver": driver["path"] if driver else None,
         "active": len(active),
     }
+
+
+def should_show(snap):
+    """有 active 目标就显示；没有就藏起来（不销毁，轮询继续）。"""
+    return any(g["status"] == "active" for g in snap["goals"])
+
+
+# ---------- 自启与单实例 ----------
+
+def config_path():
+    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.json")
+
+
+def load_config():
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_config(data):
+    path = config_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return path
+
+
+def startup_dir():
+    appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+
+
+def startup_script(pythonw, script):
+    """启动文件夹里的 .cmd：start 拉起 pythonw，不留控制台。
+
+    只用 ASCII：监视目录写在 ~/.workbuddy/goalkit-panel.json（UTF-8），
+    避免 .cmd 在不同代码页下把中文路径读坏。
+    """
+    return ('@echo off\r\n'
+            'start "" "%s" "%s" --auto\r\n' % (pythonw, os.path.abspath(script)))
+
+
+def _pythonw():
+    exe = sys.executable.replace("python.exe", "pythonw.exe")
+    return exe if os.path.isfile(exe) else sys.executable
+
+
+def _script():
+    """自启应指向"已安装副本"，避免仓库搬家后失效。"""
+    deployed = os.path.join(os.path.expanduser("~"), ".workbuddy", "hooks", "gk_panel.py")
+    return deployed if os.path.isfile(deployed) else os.path.abspath(__file__)
+
+
+def spawn_auto():
+    """立即拉起一个 --auto 实例；脱离当前进程，关掉终端也不退。目录读配置。"""
+    args = [_pythonw(), _script(), "--auto"]
+    flags = 0
+    if os.name == "nt":
+        flags = 0x00000008 | 0x00000200      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        import subprocess
+        subprocess.Popen(args, creationflags=flags, close_fds=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception as exc:
+        print("! 启动失败：%s" % exc)
+        return False
+
+
+_SINGLE = {"handle": None}
+
+
+def single_instance():
+    """同名互斥体：已有实例返回 False，避免开一堆窄条。"""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\goalkit-panel")
+        _SINGLE["handle"] = h
+        return ctypes.windll.kernel32.GetLastError() != 183
+    except Exception:
+        return True
+
+
+def install(roots, dry=False):
+    pythonw = _pythonw()
+    script = _script()
+    cmd_path = os.path.join(startup_dir(), "goalkit-panel.cmd")
+    cfg = {"roots": [os.path.abspath(r) for r in roots]}
+    print("面板配置  : %s" % config_path())
+    print("开机自启  : %s" % cmd_path)
+    print("监视目录  : %s" % "、".join(cfg["roots"]))
+    print("启动命令  : %s %s --auto" % (pythonw, script))
+    if dry:
+        print("\n--- 将写入的自启脚本 ---")
+        print(startup_script(pythonw, script).strip())
+        print("[dry-run] 未写入")
+        return 0
+    save_config(cfg)
+    os.makedirs(os.path.dirname(cmd_path), exist_ok=True)
+    with open(cmd_path, "w", encoding="ascii", newline="\r\n") as f:
+        f.write(startup_script(pythonw, script))
+    print("\n已安装：下次登录自动启动；现在先拉起一个。")
+    spawn_auto()
+    return 0
+
+
+def uninstall(dry=False):
+    targets = [os.path.join(startup_dir(), "goalkit-panel.cmd"), config_path()]
+    removed = [p for p in targets if os.path.isfile(p)]
+    if dry:
+        print("将删除：%s" % ("、".join(removed) if removed else "（没有可删的）"))
+        return 0
+    for p in removed:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    print("已删除：%s" % ("、".join(removed) if removed else "（没有可删的）"))
+    print("正在运行的窄条手动关掉即可（Esc 或任务管理器结束 pythonw）。")
+    return 0
 
 
 def short(text, limit=18):
@@ -288,7 +427,7 @@ def _win():
 
 # ---------- 窄条（B） ----------
 
-def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0):
+def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     import tkinter as tk
 
     taskbar = _Taskbar()
@@ -303,7 +442,7 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0):
     x = (root.winfo_screenwidth() - w) // 2
     y = root.winfo_screenheight() - h - 14
     root.geometry("%dx%d+%d+%d" % (w, h, x, y))
-    if taskbar_only:
+    if taskbar_only or auto:
         root.withdraw()
 
     canvas = tk.Canvas(root, width=w, height=h, bg=BG, highlightthickness=0)
@@ -388,7 +527,14 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0):
             else:
                 for h_ in hwnds:
                     taskbar.clear(h_)
-        if autohide and not taskbar_only:
+        if auto and not taskbar_only:
+            want = should_show(s)
+            if want and not root.winfo_viewable():
+                root.deiconify()
+                root.attributes("-topmost", True)
+            elif not want and root.winfo_viewable() and popup["win"] is None:
+                root.withdraw()
+        elif autohide and not taskbar_only:
             fg = _fg_name()
             me = os.path.basename(sys.executable).lower()
             if fg and fg not in ("workbuddy.exe", me):
@@ -434,10 +580,24 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="输出机读 JSON")
     ap.add_argument("--autohide", action="store_true", help="WorkBuddy 不在前台时隐藏窄条")
     ap.add_argument("--smoke", type=int, default=0, help="启动 N 毫秒后自动退出（自检）")
+    ap.add_argument("--auto", action="store_true", help="有 active 目标才显示，收口后自动隐藏")
+    ap.add_argument("--install", action="store_true", help="写入开机自启并立即拉起")
+    ap.add_argument("--uninstall", action="store_true", help="移除开机自启与配置")
+    ap.add_argument("--dry-run", action="store_true", help="只打印将要写入的内容")
     ap.add_argument("--watch", action="append", default=[], help="额外扫描的项目目录（可重复）")
     args = ap.parse_args(argv)
 
+    if args.uninstall:
+        return uninstall(args.dry_run)
+    if args.install:
+        roots = [os.path.abspath(p) for p in args.watch] or [os.getcwd()]
+        return install(roots, args.dry_run)
+
     roots = [os.getcwd()] + [os.path.abspath(p) for p in args.watch]
+    if args.auto:                     # 常驻实例按安装时写的配置扫描；手动运行只看当前目录
+        for r in load_config().get("roots", []):
+            if r not in roots:
+                roots.append(r)
     if args.json:
         print(json.dumps(collect(roots), ensure_ascii=False, indent=2))
         return 0
@@ -450,7 +610,11 @@ def main(argv=None):
         return 0
     if os.name != "nt" and (args.taskbar or not args.dock):
         print("提示：任务栏进度仅 Windows 可用；这里只显示窄条")
-    run_gui(roots, taskbar_only=args.taskbar, autohide=args.autohide, smoke_ms=args.smoke)
+    if args.auto and not single_instance():
+        print("已有一个面板在跑（互斥体 goalkit-panel），本次退出")
+        return 0
+    run_gui(roots, taskbar_only=args.taskbar, autohide=args.autohide,
+            smoke_ms=args.smoke, auto=args.auto)
     return 0
 
 

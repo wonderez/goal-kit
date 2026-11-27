@@ -1662,6 +1662,11 @@ def case_panel_once():
         check("panel：JSON 字段完整",
               {"opened", "checked", "total", "used", "max_rounds", "next"} <= set(snap["goals"][0]),
               snap["goals"][0])
+
+        r3 = subprocess.run([PY, cli, "panel", "--install", "--dry-run", "--watch", d],
+                            capture_output=True, text=True, cwd=d, encoding="utf-8")
+        check("panel：自启安装可空跑", "[dry-run] 未写入" in r3.stdout and "goalkit-panel.cmd" in r3.stdout,
+              r3.stdout[:200])
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -158,3 +158,19 @@ def test_panel_done_and_pending(tmp_path):
     snap = gk_panel.collect([str(tmp_path / "e")])
     head, _ = gk_panel.strip_text(snap)
     assert head.startswith("◑ 待收口")
+
+
+def test_panel_should_show(tmp_path):
+    import gk_panel
+    _write_goal(str(tmp_path / "a"), status="active")
+    assert gk_panel.should_show(gk_panel.collect([str(tmp_path / "a")]))
+    _write_goal(str(tmp_path / "d"), status="done")
+    assert not gk_panel.should_show(gk_panel.collect([str(tmp_path / "d")]))
+
+
+def test_panel_startup_script(tmp_path):
+    import gk_panel
+    s = gk_panel.startup_script(r"C:\py\pythonw.exe", r"C:\k\gk_panel.py")
+    assert s.startswith("@echo off")
+    assert "pythonw.exe" in s and 'gk_panel.py" --auto' in s
+    assert s.isascii(), "启动脚本必须是纯 ASCII，中文目录走配置文件"
