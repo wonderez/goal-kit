@@ -44,6 +44,7 @@ BOOT = r"""
   .gks-arc{fill:none;stroke:#7cc4a4;stroke-width:2;stroke-linecap:round;
     stroke-dasharray:37.699;stroke-dashoffset:37.699;transition:stroke-dashoffset .4s}
   .gks-pop{position:fixed;z-index:2147483000;width:332px;padding:10px 12px;border-radius:10px;
+    box-sizing:border-box;overflow:auto;
     background:#1c1c20;border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 32px rgba(0,0,0,.45);
     color:#e6e6ea;font:12px/1.5 -apple-system,"Microsoft YaHei UI",sans-serif;display:none}
   .gks-pop h4{margin:0 0 4px;font-size:12px;font-weight:600;color:#f0f0f4;
@@ -108,10 +109,13 @@ BOOT = r"""
       + '<ul>' + items + '</ul>'
       + '<div class="gks-sep"></div>'
       + '<div class="gks-meta" style="margin:0">下一步：' + data.next + '</div>';
+    pop.style.display = 'block';
     const r = el.getBoundingClientRect();
     pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 348)) + 'px';
-    pop.style.top = Math.max(8, r.top - pop.offsetHeight - 10) + 'px';
-    pop.style.display = 'block';
+    // 锚在胶囊上方：用 bottom 定位，内容再高也只向上长，不会被窗口底边裁掉
+    pop.style.top = 'auto';
+    pop.style.bottom = (window.innerHeight - r.top + 8) + 'px';
+    pop.style.maxHeight = Math.max(120, r.top - 16) + 'px';
   };
   const hidePop = () => { pop.style.display = 'none'; };
 
