@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "goal-kit"
-version = "1.15.1"
+version = "1.16.0"
 description = "给 WorkBuddy 桌面端补 /goal 长跑模式的 Stop 钩子工具包"
 requires-python = ">=3.8"
 readme = "README.md"

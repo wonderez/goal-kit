@@ -300,19 +300,33 @@ def short(text, limit=18):
     return t if len(t) <= limit else t[:limit] + "…"
 
 
-def strip_text(snap):
+def strip_parts(snap):
+    """窄条要用的结构化文案：标题 / 进度 / 额外目标数 / 状态。"""
     g = next((x for x in snap["goals"] if x["path"] == snap["driver"]), None)
-    if not g:
-        return "◌ 没有进行中的目标", ""
-    if g["status"] == "done":
-        head = "✓ 已收口 · %s" % short(g["goal"])
-    elif g["total"] and g["opened"] == 0:
-        head = "◑ 待收口 · %s · %d/%d" % (short(g["goal"]), g["checked"], g["total"])
-    else:
-        left = max(g["total"] - g["checked"], 0)
-        head = "◐ %s · %d/%d · %d 项待办" % (short(g["goal"]), g["used"], g["max_rounds"], left)
     extra = "+%d" % (snap["active"] - 1) if snap["active"] > 1 else ""
-    return head, extra
+    if not g:
+        return {"title": "没有进行中的目标", "progress": "", "extra": extra, "state": "none"}
+    left = max(g["total"] - g["checked"], 0)
+    if g["status"] == "done":
+        return {"title": g["goal"], "progress": "%d/%d · 已收口" % (g["checked"], g["total"]),
+                "extra": extra, "state": "done"}
+    if g["total"] and g["opened"] == 0:
+        return {"title": g["goal"], "progress": "%d/%d · 待收口" % (g["checked"], g["total"]),
+                "extra": extra, "state": "pending"}
+    return {"title": g["goal"], "progress": "%d/%d · %d 项待办" % (g["used"], g["max_rounds"], left),
+            "extra": extra, "state": "active"}
+
+
+def strip_text(snap):
+    p = strip_parts(snap)
+    title = short(p["title"])
+    if p["state"] == "done":
+        return "✓ 已收口 · %s · %s" % (title, p["progress"]), p["extra"]
+    if p["state"] == "pending":
+        return "◑ 待收口 · %s · %s" % (title, p["progress"]), p["extra"]
+    if not p["progress"]:
+        return "◌ %s" % title, p["extra"]
+    return "◐ %s · %s" % (title, p["progress"]), p["extra"]
 
 
 # ---------- Windows：任务栏进度 ----------
@@ -510,9 +524,71 @@ def _win():
 
 # ---------- 窄条（B） ----------
 
+_DPI = {"scale": 1.0, "done": False}
+
+
+def enable_dpi():
+    """在创建任何 Tk 窗口前声明 DPI 感知，否则整窗会被系统放大 → 模糊。"""
+    if os.name != "nt" or _DPI["done"]:
+        return
+    try:
+        import ctypes
+        try:
+            # PER_MONITOR_AWARE_V2
+            if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                _DPI["done"] = True
+                return
+        except Exception:
+            pass
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            _DPI["done"] = True
+            return
+        except Exception:
+            pass
+        ctypes.windll.user32.SetProcessDPIAware()
+        _DPI["done"] = True
+    except Exception:
+        pass
+
+
+def _apply_scale(root):
+    """返回 device/96 比例，并让 Tk 按真实 DPI 渲染字体。"""
+    dpi = 96.0
+    try:
+        dpi = float(root.winfo_fpixels("1i"))
+    except Exception:
+        pass
+    scale = max(1.0, round(dpi / 96.0, 2))
+    _DPI["scale"] = scale
+    try:
+        root.tk.call("tk", "scaling", dpi / 72.0)
+    except Exception:
+        pass
+    return scale
+
+
+def _fonts(root):
+    import tkinter.font as tkfont
+    fams = set(tkfont.families(root))
+
+    def pick(*names):
+        for n in names:
+            if n in fams:
+                return n
+        return "Microsoft YaHei UI"
+
+    return {
+        "title": (pick("阿里妈妈方圆体 VF", "阿里妈妈方圆体 VF Medium", "阿里巴巴普惠体 3.0 55 Regular"), 10),
+        "num": (pick("阿里妈妈数黑体", "阿里巴巴普惠体 3.0 65 Medium"), 9),
+        "small": (pick("阿里巴巴普惠体 3.0 55 Regular", "阿里妈妈数黑体"), 8),
+    }
+
+
 def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     import tkinter as tk
 
+    enable_dpi()
     cfg = load_config()
     base_roots = list(roots)
     roots = base_roots + [r for r in cfg.get("roots", []) if r not in base_roots] if auto else roots
@@ -526,16 +602,22 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
 
     root = tk.Tk()
     root.report_callback_exception = lambda *a: log_error("".join(traceback.format_exception(*a)))
+    S = _apply_scale(root)
+    F = _fonts(root)
+
+    def p(n):
+        return int(round(n * S))
+
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=BG)
-    w, h = 430, 38
+    w, h = p(452), p(40)
     wa = _workarea()
     right = wa[2] or root.winfo_screenwidth()
     bottom = wa[3] or root.winfo_screenheight()
     left = wa[0]
     x = left + (right - left - w) // 2
-    y = bottom - h - 12          # 任务栏之上，别被它盖住
+    y = bottom - h - p(12)
     root.geometry("%dx%d+%d+%d" % (w, h, x, y))
     if taskbar_only or auto:
         root.withdraw()
@@ -548,13 +630,38 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
                x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
         return canvas.create_polygon(pts, smooth=True, **kw)
 
-    rrect(1, 1, w - 1, h - 1, 17, fill=BG_SOFT, outline=LINE)
-    icon = canvas.create_oval(16, 13, 28, 25, outline=ACCENT, width=1.4)
-    canvas.create_line(22, 15, 22, 19, 25, 21, fill=ACCENT, width=1.4)
-    label = canvas.create_text(36, 19, text="读取中…", anchor="w", fill=TEXT,
-                               font=("Microsoft YaHei UI", 9))
-    extra = canvas.create_text(w - 18, 19, text="", anchor="e", fill=MUTED,
-                               font=("Microsoft YaHei UI", 8))
+    rrect(p(1), p(1), w - p(1), h - p(1), p(18), fill=BG_SOFT, outline=LINE, width=max(1, p(1)))
+
+    # 左侧环形进度：轨道 + 进度弧 + 中心点
+    cx, cy, rad = p(20), h // 2, p(8)
+    ring_track = canvas.create_oval(cx - rad, cy - rad, cx + rad, cy + rad,
+                                    outline="#3c3c43", width=max(1, p(2)))
+    ring_arc = canvas.create_arc(cx - rad, cy - rad, cx + rad, cy + rad, start=90, extent=-1,
+                                 style="arc", outline=ACCENT, width=max(1, p(2)))
+    dot = canvas.create_oval(cx - p(2), cy - p(2), cx + p(2), cy + p(2), fill=ACCENT, outline="")
+
+    label = canvas.create_text(p(36), cy, text="读取中…", anchor="w", fill=TEXT, font=F["title"])
+    prog = canvas.create_text(w - p(34), cy, text="", anchor="e", fill=MUTED, font=F["num"])
+    extra = canvas.create_text(w - p(26), cy, text="", anchor="e", fill=MUTED, font=F["num"])
+    chev = canvas.create_line(w - p(17), cy - p(4), w - p(12), cy, w - p(17), cy + p(4),
+                              fill="", width=max(1, p(1.6)), capstyle="round", joinstyle="round")
+
+    import tkinter.font as tkfont
+    f_title = tkfont.Font(family=F["title"][0], size=F["title"][1])
+    f_num = tkfont.Font(family=F["num"][0], size=F["num"][1])
+
+    def fit(text, font, limit):
+        """按像素宽度截断，避免不同 DPI / 字号下溢出。"""
+        if font.measure(text) <= limit:
+            return text
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.measure(text[:mid] + "…") <= limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo] + "…"
 
     popup = {"win": None}
 
@@ -574,22 +681,23 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
         top.configure(bg=BG)
         rows = []
         for g in snap["goals"][:8]:
-            left = max(g["total"] - g["checked"], 0)
             mark = "✓" if g["status"] == "done" else ("◐" if g["status"] == "active" else "·")
-            rows.append("%s %s  %d/%d%s" % (mark, short(g["goal"], 22), g["checked"], g["total"],
+            rows.append("%s %s  %d/%d%s" % (mark, short(g["goal"], 24), g["checked"], g["total"],
                                             "" if g["status"] == "active" else "  (%s)" % g["status"]))
         if not rows:
             rows = ["没有找到账本"]
-        hh = 34 + 20 * len(rows)
-        top.geometry("%dx%d+%d+%d" % (w, hh, x, y - hh - 6))
+        hh = p(36) + p(22) * len(rows)
+        top.geometry("%dx%d+%d+%d" % (w, hh, x, y - hh - p(6)))
         cv = tk.Canvas(top, width=w, height=hh, bg=BG, highlightthickness=0)
         cv.pack()
-        cv.create_rectangle(1, 1, w - 1, hh - 1, fill=BG_SOFT, outline=LINE)
-        cv.create_text(14, 16, text="目标（点空白处关闭）", anchor="w", fill=MUTED,
-                       font=("Microsoft YaHei UI", 8))
+        r = p(12)
+        cv.create_polygon([r, 1, w - r, 1, w, 1, w, 1 + r, w, hh - r, w, hh,
+                           w - r, hh, r, hh, 1, hh, 1, hh - r, 1, 1 + r, 1, 1],
+                          smooth=True, fill=BG_SOFT, outline=LINE, width=max(1, p(1)))
+        cv.create_text(p(16), p(17), text="目标（点空白处关闭）", anchor="w", fill=MUTED,
+                       font=F["small"])
         for i, line in enumerate(rows):
-            cv.create_text(14, 34 + i * 20, text=line, anchor="w", fill=TEXT,
-                           font=("Microsoft YaHei UI", 9))
+            cv.create_text(p(16), p(36) + i * p(22), text=line, anchor="w", fill=TEXT, font=F["num"])
         top.bind("<Escape>", close_popup)
         top.bind("<Button-1>", lambda e: close_popup())
         popup["win"] = top
@@ -601,6 +709,13 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
         open_popup(snap["last"])
 
     snap = {"last": {"goals": [], "driver": None, "active": 0}}
+    suppress = {"until": 0.0}
+
+    def hide_temporarily(_=None):
+        close_popup()
+        suppress["until"] = time.time() + 1800
+        root.withdraw()
+        log_error("panel hide: 30 min")
 
     def refresh():
         nonlocal hwnds, last_scan, roots, want_taskbar, autohide, poll
@@ -620,10 +735,36 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             roots = base_roots + [r for r in cfg.get("roots", []) if r not in base_roots]
         s = collect(roots)
         snap["last"] = s
-        head, more = strip_text(s)
-        canvas.itemconfigure(label, text=head)
-        canvas.itemconfigure(extra, text=more)
+        parts = strip_parts(s)
+        ew = f_num.measure(parts["extra"]) if parts["extra"] else 0
+        px_ = w - p(34) - (ew + p(10) if ew else 0)
+        canvas.coords(prog, px_, cy)
+        canvas.itemconfigure(prog, text=parts["progress"])
+        canvas.itemconfigure(extra, text=parts["extra"], )
+        canvas.coords(extra, w - p(24), cy)
+        pw = f_num.measure(parts["progress"]) if parts["progress"] else 0
+        canvas.itemconfigure(label, text=fit(parts["title"], f_title,
+                                             px_ - pw - p(10) - p(36)))
         g = next((x for x in s["goals"] if x["path"] == s["driver"]), None)
+        if g and g["total"]:
+            ratio = max(0.0, min(1.0, g["checked"] / float(g["total"])))
+        else:
+            ratio = 0.0
+        tone = ACCENT if g and g["status"] == "active" else "#6f6f78"
+        if ratio >= 0.999:                 # 360° 的 arc 在 Tk 里会画不出来，用整圈代替
+            canvas.itemconfigure(ring_track, outline=tone)
+            canvas.itemconfigure(ring_arc, state="hidden")
+            canvas.itemconfigure(dot, fill=tone)
+        elif ratio <= 0.001:
+            canvas.itemconfigure(ring_track, outline="#3c3c43")
+            canvas.itemconfigure(ring_arc, state="hidden")
+            canvas.itemconfigure(dot, fill=tone)
+        else:
+            canvas.itemconfigure(ring_track, outline="#3c3c43")
+            canvas.itemconfigure(ring_arc, state="normal", extent=-(ratio * 359.9))
+            canvas.itemconfigure(ring_arc, outline=tone)
+            canvas.itemconfigure(dot, fill=tone)
+        canvas.itemconfigure(chev, fill=MUTED if s["goals"] else "")
         if taskbar.ok and want_taskbar:
             if time.time() - last_scan > 30:
                 hwnds, _ = _win()
@@ -654,6 +795,7 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             elif not root.winfo_viewable():
                 root.deiconify()
                 root.attributes("-topmost", True)
+
     # 拖动
     drag = {"x": 0, "y": 0}
 
@@ -666,14 +808,6 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     canvas.bind("<Button-1>", lambda e: (start(e), toggle()))
     canvas.bind("<B1-Motion>", move)
     canvas.bind("<Button-3>", lambda e: open_config())
-    suppress = {"until": 0.0}
-
-    def hide_temporarily(_=None):
-        close_popup()
-        suppress["until"] = time.time() + 1800
-        root.withdraw()
-        log_error("panel hide: 30 min")
-
     root.bind("<Escape>", hide_temporarily)
 
     def bye():
@@ -701,14 +835,13 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             f.write(str(os.getpid()))
     except Exception:
         pass
-    log_error("panel start: auto=%s taskbar=%s roots=%d pid=%d" % (auto, want_taskbar, len(roots), os.getpid()))
+    log_error("panel start: auto=%s taskbar=%s roots=%d pid=%d scale=%.2f"
+              % (auto, want_taskbar, len(roots), os.getpid(), S))
     refresh()
     if smoke_ms:
         root.after(int(smoke_ms), bye)
     root.mainloop()
 
-
-# ---------- CLI ----------
 
 # ---------- 可视化配置 ----------
 
@@ -717,6 +850,7 @@ def run_config(smoke_ms=0):
     import tkinter as tk
     from tkinter import filedialog
 
+    enable_dpi()
     cfg = load_config()
     roots = list(cfg.get("roots") or [])
     if not roots:
@@ -730,25 +864,35 @@ def run_config(smoke_ms=0):
     w, h = 580, 540
     x = (root.winfo_screenwidth() - w) // 2
     y = (root.winfo_screenheight() - h) // 2
+    S = _apply_scale(root)
+    F = _fonts(root)
+
+    def P(n):
+        return int(round(n * S))
+
+    w, h = P(580), P(540)
+    x = (root.winfo_screenwidth() - w) // 2
+    y = (root.winfo_screenheight() - h) // 2
     root.geometry("%dx%d+%d+%d" % (w, h, x, y))
 
     def label(text, size=9, color=TEXT, bold=False):
+        fam = F["title"][0] if bold else F["small"][0]
         return tk.Label(root, text=text, bg=BG, fg=color,
-                        font=("Microsoft YaHei UI", size, "bold" if bold else "normal"), anchor="w")
+                        font=(fam, size, "bold" if bold else "normal"), anchor="w")
 
     def button(parent, text, cmd, width=10):
         return tk.Button(parent, text=text, command=cmd, width=width, relief="flat", bd=0,
                          bg="#232327", fg=TEXT, activebackground="#2c2c31", activeforeground=TEXT,
-                         font=("Microsoft YaHei UI", 9), cursor="hand2")
+                         font=(F["small"][0], 9), cursor="hand2")
 
-    label("目标面板设置", 13, TEXT, True).place(x=24, y=18)
-    label("改动保存后，常驻面板会在下个刷新周期自动应用", 9, MUTED).place(x=24, y=46)
+    label("目标面板设置", 13, TEXT, True).place(x=P(24), y=P(18))
+    label("改动保存后，常驻面板会在下个刷新周期自动应用", 9, MUTED).place(x=P(24), y=P(46))
 
-    label("监视目录", 10, TEXT, True).place(x=24, y=80)
+    label("监视目录", 10, TEXT, True).place(x=P(24), y=P(80))
     box = tk.Listbox(root, bg=BG_SOFT, fg=TEXT, selectbackground="#2f6b5b", selectforeground="#ffffff",
-                     highlightthickness=0, bd=0, font=("Microsoft YaHei UI", 9), height=5,
+                     highlightthickness=0, bd=0, font=(F["small"][0], 9), height=5,
                      activestyle="none")
-    box.place(x=24, y=102, width=420, height=104)
+    box.place(x=P(24), y=P(102), width=P(420), height=P(104))
     for r in roots:
         box.insert("end", r)
 
@@ -768,29 +912,29 @@ def run_config(smoke_ms=0):
             del roots[i]
         preview()
 
-    button(root, "添加目录", add_dir, 9).place(x=456, y=102, width=100)
-    button(root, "移除所选", del_dir, 9).place(x=456, y=136, width=100)
+    button(root, "添加目录", add_dir, 9).place(x=P(456), y=P(102), width=P(100))
+    button(root, "移除所选", del_dir, 9).place(x=P(456), y=P(136), width=P(100))
 
-    label("显示", 10, TEXT, True).place(x=24, y=224)
+    label("显示", 10, TEXT, True).place(x=P(24), y=P(224))
     v_task = tk.BooleanVar(value=bool(cfg.get("taskbar", True)))
     v_hide = tk.BooleanVar(value=bool(cfg.get("autohide", False)))
     for text, var, yy in (("在任务栏图标显示进度（Windows）", v_task, 246),
                           ("只在 WorkBuddy 前台时显示窄条", v_hide, 272)):
         tk.Checkbutton(root, text=text, variable=var, bg=BG, fg=TEXT, selectcolor=BG_SOFT,
                        activebackground=BG, activeforeground=TEXT, highlightthickness=0,
-                       font=("Microsoft YaHei UI", 9), anchor="w",
-                       command=lambda: preview()).place(x=24, y=yy)
+                       font=(F["small"][0], 9), anchor="w",
+                       command=lambda: preview()).place(x=P(24), y=P(yy))
 
-    label("刷新间隔", 9, MUTED).place(x=24, y=306)
+    label("刷新间隔", 9, MUTED).place(x=P(24), y=P(306))
     v_poll = tk.StringVar(value=str(int(cfg.get("poll", 3))))
     tk.Spinbox(root, from_=2, to=30, increment=1, width=4, textvariable=v_poll, bg=BG_SOFT, fg=TEXT,
                relief="flat", bd=0, buttonbackground="#232327", insertbackground=TEXT,
-               font=("Microsoft YaHei UI", 9)).place(x=96, y=302)
-    label("秒", 9, MUTED).place(x=150, y=306)
+               font=(F["small"][0], 9)).place(x=P(96), y=P(302))
+    label("秒", 9, MUTED).place(x=P(150), y=P(306))
 
-    label("开机自启", 10, TEXT, True).place(x=24, y=344)
+    label("开机自启", 10, TEXT, True).place(x=P(24), y=P(344))
     st = label("", 9, MUTED)
-    st.place(x=96, y=346)
+    st.place(x=P(96), y=P(346))
 
     def refresh_status():
         st.configure(text="已安装" if autostart_on() else "未安装",
@@ -810,18 +954,18 @@ def run_config(smoke_ms=0):
         refresh_status()
         note("已移除开机自启（正在跑的实例不受影响）")
 
-    button(root, "安装", do_start, 6).place(x=160, y=340, width=64)
-    button(root, "移除", do_stop, 6).place(x=230, y=340, width=64)
+    button(root, "安装", do_start, 6).place(x=P(160), y=P(340), width=P(64))
+    button(root, "移除", do_stop, 6).place(x=P(230), y=P(340), width=P(64))
     refresh_status()
 
-    label("预览", 10, TEXT, True).place(x=24, y=384)
+    label("预览", 10, TEXT, True).place(x=P(24), y=P(384))
     prev = label("…", 9, TEXT)
-    prev.place(x=24, y=408)
+    prev.place(x=P(24), y=P(408))
     prev2 = label("", 9, MUTED)
-    prev2.place(x=24, y=430)
+    prev2.place(x=P(24), y=P(430))
 
     msg = label("", 9, ACCENT)
-    msg.place(x=24, y=508)
+    msg.place(x=P(24), y=P(508))
 
     def note(text, color=ACCENT):
         msg.configure(text=text, fg=color)
@@ -855,8 +999,8 @@ def run_config(smoke_ms=0):
         save(quiet=True)
         root.destroy()
 
-    button(root, "取消", root.destroy, 8).place(x=380, y=474, width=80)
-    button(root, "保存并应用", done, 10).place(x=468, y=474, width=100)
+    button(root, "取消", root.destroy, 8).place(x=P(380), y=P(474), width=P(80))
+    button(root, "保存并应用", done, 10).place(x=P(468), y=P(474), width=P(100))
 
     preview()
     root.bind("<Escape>", lambda e: root.destroy())

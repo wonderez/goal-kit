@@ -193,3 +193,20 @@ def test_write_startup_merges_config(tmp_path, monkeypatch):
     cmd = os.path.join(gk_panel.startup_dir(), "goalkit-panel.cmd")
     assert os.path.isfile(cmd)
     assert open(cmd, "rb").read().decode("ascii").count("--auto") == 1
+
+
+def test_strip_parts_states(tmp_path):
+    import gk_panel
+    _write_goal(str(tmp_path / "a"), goal="进行中目标")
+    parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "a")]))
+    assert parts["state"] == "active"
+    assert parts["progress"] == "3/20 · 1 项待办"
+    assert parts["title"] == "进行中目标"
+
+    _write_goal(str(tmp_path / "b"), status="done", items=("- [x] 唯一项",), goal="已完成目标")
+    parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "b")]))
+    assert parts["state"] == "done" and parts["progress"] == "1/1 · 已收口"
+
+    _write_goal(str(tmp_path / "c"), items=("- [x] 唯一项",), goal="待收口目标")
+    parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "c")]))
+    assert parts["state"] == "pending" and parts["progress"] == "1/1 · 待收口"
