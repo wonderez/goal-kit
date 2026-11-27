@@ -29,14 +29,19 @@ def targets(port=9222):
     return _http_json(port, "/json/list")
 
 
+def pages(port=9222):
+    """所有可注入的 WorkBuddy 页面（多窗口各一条）；跳过设置工具窗与 devtools。"""
+    out = [t for t in targets(port) if t.get("type") == "page"]
+    out = [t for t in out if "WorkBuddy" in (t.get("title") or "")]
+    out = [t for t in out if "windowKind=settings" not in (t.get("url") or "")]
+    return out
+
+
 def pick_page(port=9222):
-    """优先标题为 WorkBuddy 的普通页面；跳过 devtools / 设置工具窗。"""
-    pages = [t for t in targets(port) if t.get("type") == "page"]
-    pages.sort(key=lambda t: (0 if "WorkBuddy" in (t.get("title") or "") else 1,
-                              0 if "windowKind=settings" not in (t.get("url") or "") else 1))
-    if not pages:
+    ps = pages(port)
+    if not ps:
         raise CDPError("没有可注入的页面")
-    return pages[0]
+    return ps[0]
 
 
 class _WS:
@@ -126,9 +131,9 @@ class _WS:
 
 
 class CDP:
-    def __init__(self, port=9222, timeout=8):
+    def __init__(self, port=9222, timeout=8, target=None):
         self.port = port
-        self.page = pick_page(port)
+        self.page = target or pick_page(port)
         self.ws = _WS(self.page.get("webSocketDebuggerUrl"), timeout=timeout)
 
     def call(self, method, params=None, timeout=8):

@@ -19,14 +19,15 @@ import os
 import re
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import gk_view
 from gk_ledger import (ITEM_ANY, evidence_lines, fget, items_body, open_items, checked_items,
                        section, split_front)
 from gk_state import load_state
 
-POLL_MS = 3000
 STATE_DIR = ".goal-state"
 
 BG = "#17171a"
@@ -112,6 +113,7 @@ def read_goal(path):
         "next": queue[0] if queue else "推进下一个未勾选的验收项",
         "queue": len(queue),
         "items": items,
+        "segments": len(re.findall(r"^## 验收项", body, flags=re.M)),
         "last_round_at": _last_round(path),
         "mtime": int(os.path.getmtime(path)),
     }
@@ -140,9 +142,16 @@ def collect(roots):
     }
 
 
-def should_show(snap):
-    """有 active 目标就显示；没有就藏起来（不销毁，轮询继续）。"""
-    return any(g["status"] == "active" for g in snap["goals"])
+def should_show(snap, grace=1800):
+    """active 必显；paused/blocked 宽限 30 分钟再隐藏，避免"突然消失"。"""
+    now = time.time()
+    for g in snap["goals"]:
+        st = (g.get("status") or "").lower()
+        if st == "active":
+            return True
+        if st in ("paused", "blocked") and now - int(g.get("last_round_at") or 0) < grace:
+            return True
+    return False
 
 
 # ---------- 自启与单实例 ----------
@@ -151,20 +160,63 @@ def config_path():
     return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.json")
 
 
+DEFAULTS = {
+    "version": 2,
+    "roots": [],
+    "panel": {"taskbar": True, "autohide": False, "poll": 3, "ui": {}},
+    "inject": {"enabled": True},
+}
+
+
+def _norm(cfg):
+    """迁移 v1 扁平配置 + 校验，永不抛错。"""
+    out = {"version": 2, "roots": [], "panel": dict(DEFAULTS["panel"]), "inject": dict(DEFAULTS["inject"])}
+    if not isinstance(cfg, dict):
+        return out
+    roots = cfg.get("roots")
+    if isinstance(roots, list):
+        out["roots"] = [r for r in roots if isinstance(r, str) and r.strip()]
+    panel = cfg.get("panel") if isinstance(cfg.get("panel"), dict) else cfg  # v1 平铺
+    for k in ("taskbar", "autohide"):
+        if k in panel:
+            out["panel"][k] = bool(panel[k])
+    try:
+        poll = int(re.sub(r"\D", "", str(panel.get("poll", 3))) or 3)
+    except Exception:
+        poll = 3
+    out["panel"]["poll"] = max(2, min(30, poll))
+    if isinstance(panel.get("ui"), dict):
+        ui = {}
+        for k in ("x", "y"):
+            try:
+                ui[k] = int(panel["ui"][k])
+            except Exception:
+                pass
+        out["panel"]["ui"] = ui
+    inj = cfg.get("inject") if isinstance(cfg.get("inject"), dict) else {}
+    if "enabled" in inj:
+        out["inject"]["enabled"] = bool(inj["enabled"])
+    return out
+
+
 def load_config():
     try:
         with open(config_path(), encoding="utf-8") as f:
-            return json.load(f)
+            return _norm(json.load(f))
     except Exception:
-        return {}
+        return _norm({})
 
 
 def save_config(data):
+    """原子写：临时文件 + os.replace，避免读到半截 JSON。"""
     path = config_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    cfg = _norm(data)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
         f.write("\n")
+    os.replace(tmp, path)
     return path
 
 
@@ -287,8 +339,11 @@ def install(roots, dry=False):
     return 0
 
 
-def uninstall(dry=False):
-    targets = [os.path.join(startup_dir(), "goalkit-panel.cmd"), config_path()]
+def uninstall(dry=False, purge_config=False):
+    """默认只删本面的启动项；配置是共享的（注入器也读），--purge-config 才整份删。"""
+    targets = [os.path.join(startup_dir(), "goalkit-panel.cmd")]
+    if purge_config:
+        targets.append(config_path())
     removed = [p for p in targets if os.path.isfile(p)]
     if dry:
         print("将删除：%s" % ("、".join(removed) if removed else "（没有可删的）"))
@@ -299,7 +354,8 @@ def uninstall(dry=False):
         except OSError:
             pass
     print("已删除：%s" % ("、".join(removed) if removed else "（没有可删的）"))
-    print("正在运行的窄条手动关掉即可（Esc 或任务管理器结束 pythonw）。")
+    if not purge_config:
+        print("配置保留（roots 与注入器共用）：%s" % config_path())
     return 0
 
 
@@ -309,32 +365,38 @@ def short(text, limit=18):
 
 
 def strip_parts(snap):
-    """窄条要用的结构化文案：标题 / 进度 / 额外目标数 / 状态。"""
+    """窄条 / 胶囊共用的展示字段（见 gk_view）。"""
     g = next((x for x in snap["goals"] if x["path"] == snap["driver"]), None)
-    extra = "+%d" % (snap["active"] - 1) if snap["active"] > 1 else ""
     if not g:
-        return {"title": "没有进行中的目标", "progress": "", "extra": extra, "state": "none"}
-    left = max(g["total"] - g["checked"], 0)
-    if g["status"] == "done":
-        return {"title": g["goal"], "progress": "%d/%d · 已收口" % (g["checked"], g["total"]),
-                "extra": extra, "state": "done"}
-    if g["total"] and g["opened"] == 0:
-        return {"title": g["goal"], "progress": "%d/%d · 待收口" % (g["checked"], g["total"]),
-                "extra": extra, "state": "pending"}
-    return {"title": g["goal"], "progress": "%d/%d · %d 项待办" % (g["used"], g["max_rounds"], left),
-            "extra": extra, "state": "active"}
+        return {"title": "没有进行中的目标", "chip": "", "meta": "", "extra": "",
+                "state": "none", "glyph": "◌", "checked": 0, "total": 0,
+                "used": 0, "max_rounds": 0, "left": 0, "evidence": 0,
+                "next": "", "items": [], "warning": ""}
+    v = gk_view.view(g, snap.get("active", 1))
+    return {
+        "title": v["title"], "chip": gk_view.chip_text(v), "meta": gk_view.meta_line(v),
+        "extra": v["extra"], "state": v["state"], "glyph": v["glyph"],
+        "checked": v["checked"], "total": v["total"], "used": v["round"],
+        "max_rounds": v["max_rounds"], "left": v["left"], "evidence": v["evidence"],
+        "next": v["next"], "items": v["items"], "warning": gk_view.warning(v),
+    }
 
 
 def strip_text(snap):
     p = strip_parts(snap)
-    title = short(p["title"])
-    if p["state"] == "done":
-        return "✓ 已收口 · %s · %s" % (title, p["progress"]), p["extra"]
-    if p["state"] == "pending":
-        return "◑ 待收口 · %s · %s" % (title, p["progress"]), p["extra"]
-    if not p["progress"]:
-        return "◌ %s" % title, p["extra"]
-    return "◐ %s · %s" % (title, p["progress"]), p["extra"]
+    if not p["chip"]:
+        return "%s %s" % (p["glyph"], short(p["title"])), p["extra"]
+    scope = "全局 · " if snap.get("active", 0) > 1 else ""
+    line = "%s %s%s · %s" % (p["glyph"], scope, short(p["title"]), p["chip"])
+    if p["state"] == "active" and p["left"]:
+        line += " · %d 待办" % p["left"]
+    elif p["state"] == "done":
+        line += " · 已收口"
+    elif p["state"] == "paused":
+        line += " · 已暂停"
+    elif p["state"] == "blocked":
+        line += " · 已阻塞"
+    return line, p["extra"]
 
 
 # ---------- Windows：任务栏进度 ----------
@@ -457,8 +519,12 @@ def log_error(text):
     try:
         path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        if os.path.isfile(path) and os.path.getsize(path) > 200000:
-            os.replace(path, path + ".1")
+        if os.path.isfile(path) and os.path.getsize(path) > 1000000:
+            for i in (2, 1):
+                src = path + ("" if i == 1 else ".1")
+                dst = path + ".%d" % i
+                if os.path.isfile(src):
+                    os.replace(src, dst)
         with open(path, "a", encoding="utf-8") as f:
             f.write("[%s] %s\n" % (time.strftime("%m-%d %H:%M:%S"), text.rstrip()))
     except Exception:
@@ -599,10 +665,11 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     enable_dpi()
     cfg = load_config()
     base_roots = list(roots)
-    roots = base_roots + [r for r in cfg.get("roots", []) if r not in base_roots] if auto else roots
-    want_taskbar = bool(cfg.get("taskbar", True))
-    autohide = autohide or bool(cfg.get("autohide", False))
-    poll = max(2, int(cfg.get("poll", 3) or 3))
+    roots = base_roots + [r for r in cfg["roots"] if r not in base_roots] if auto else roots
+    pc = cfg["panel"]
+    want_taskbar = bool(pc["taskbar"])
+    autohide = autohide or bool(pc["autohide"])
+    poll = max(2, int(pc["poll"]))
 
     taskbar = _Taskbar()
     hwnds, _ = _win()
@@ -626,6 +693,13 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     left = wa[0]
     x = left + (right - left - w) // 2
     y = bottom - h - p(12)
+    ui = cfg["panel"].get("ui") or {}
+    try:
+        ux, uy = int(ui.get("x")), int(ui.get("y"))
+        if 0 <= ux <= right - w and 0 <= uy <= bottom - h:
+            x, y = ux, uy
+    except Exception:
+        pass
     root.geometry("%dx%d+%d+%d" % (w, h, x, y))
     if taskbar_only or auto:
         root.withdraw()
@@ -736,22 +810,24 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     def _refresh():
         nonlocal hwnds, last_scan, roots, want_taskbar, autohide, poll
         cfg = load_config()      # 设置窗保存后，下个周期自动生效
-        want_taskbar = bool(cfg.get("taskbar", True))
-        autohide = bool(cfg.get("autohide", False))
-        poll = max(2, int(cfg.get("poll", 3) or 3))
+        pc = cfg["panel"]
+        want_taskbar = bool(pc["taskbar"])
+        autohide = bool(pc["autohide"])
+        poll = max(2, int(pc["poll"]))
         if auto:
-            roots = base_roots + [r for r in cfg.get("roots", []) if r not in base_roots]
+            roots = base_roots + [r for r in cfg["roots"] if r not in base_roots]
         s = collect(roots)
         snap["last"] = s
         parts = strip_parts(s)
         ew = f_num.measure(parts["extra"]) if parts["extra"] else 0
         px_ = w - p(34) - (ew + p(10) if ew else 0)
         canvas.coords(prog, px_, cy)
-        canvas.itemconfigure(prog, text=parts["progress"])
+        canvas.itemconfigure(prog, text=parts["chip"])
         canvas.itemconfigure(extra, text=parts["extra"], )
         canvas.coords(extra, w - p(24), cy)
-        pw = f_num.measure(parts["progress"]) if parts["progress"] else 0
-        canvas.itemconfigure(label, text=fit(parts["title"], f_title,
+        pw = f_num.measure(parts["chip"]) if parts["chip"] else 0
+        scope = "全局 · " if s.get("active", 0) > 1 else ""
+        canvas.itemconfigure(label, text=fit(scope + parts["title"], f_title,
                                              px_ - pw - p(10) - p(36)))
         g = next((x for x in s["goals"] if x["path"] == s["driver"]), None)
         if g and g["total"]:
@@ -813,7 +889,16 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     def move(e):
         root.geometry("+%d+%d" % (e.x_root - drag["x"], e.y_root - drag["y"]))
 
+    def save_pos(_=None):
+        try:
+            data = load_config()
+            data["panel"]["ui"] = {"x": root.winfo_x(), "y": root.winfo_y()}
+            save_config(data)
+        except Exception:
+            pass
+
     canvas.bind("<Button-1>", lambda e: (start(e), toggle()))
+    canvas.bind("<ButtonRelease-1>", save_pos)
     canvas.bind("<B1-Motion>", move)
     canvas.bind("<Button-3>", lambda e: open_config())
     root.bind("<Escape>", hide_temporarily)
@@ -924,8 +1009,8 @@ def run_config(smoke_ms=0):
     button(root, "移除所选", del_dir, 9).place(x=P(456), y=P(136), width=P(100))
 
     label("显示", 10, TEXT, True).place(x=P(24), y=P(224))
-    v_task = tk.BooleanVar(value=bool(cfg.get("taskbar", True)))
-    v_hide = tk.BooleanVar(value=bool(cfg.get("autohide", False)))
+    v_task = tk.BooleanVar(value=bool(cfg["panel"]["taskbar"]))
+    v_hide = tk.BooleanVar(value=bool(cfg["panel"]["autohide"]))
     for text, var, yy in (("在任务栏图标显示进度（Windows）", v_task, 246),
                           ("只在 WorkBuddy 前台时显示窄条", v_hide, 272)):
         tk.Checkbutton(root, text=text, variable=var, bg=BG, fg=TEXT, selectcolor=BG_SOFT,
@@ -934,7 +1019,7 @@ def run_config(smoke_ms=0):
                        command=lambda: preview()).place(x=P(24), y=P(yy))
 
     label("刷新间隔", 9, MUTED).place(x=P(24), y=P(306))
-    v_poll = tk.StringVar(value=str(int(cfg.get("poll", 3))))
+    v_poll = tk.StringVar(value=str(int(cfg["panel"]["poll"])))
     tk.Spinbox(root, from_=2, to=30, increment=1, width=4, textvariable=v_poll, bg=BG_SOFT, fg=TEXT,
                relief="flat", bd=0, buttonbackground="#232327", insertbackground=TEXT,
                font=(F["small"][0], 9)).place(x=P(96), y=P(302))
@@ -991,8 +1076,8 @@ def run_config(smoke_ms=0):
 
     def save(quiet=False):
         data = load_config()
-        data.update({
-            "roots": [r for r in roots if os.path.isdir(r)],
+        data["roots"] = [r for r in roots if os.path.isdir(r)]
+        data["panel"].update({
             "taskbar": bool(v_task.get()),
             "autohide": bool(v_hide.get()),
             "poll": max(2, min(30, int(v_poll.get() or 3))),
@@ -1001,7 +1086,7 @@ def run_config(smoke_ms=0):
         if autostart_on():
             write_startup(data["roots"])
         if not quiet:
-            note("已保存。面板会在 %d 秒内应用" % data["poll"])
+            note("已保存。面板会在 %d 秒内应用" % data["panel"]["poll"])
 
     def done():
         save(quiet=True)
@@ -1028,7 +1113,8 @@ def main(argv=None):
     ap.add_argument("--smoke", type=int, default=0, help="启动 N 毫秒后自动退出（自检）")
     ap.add_argument("--auto", action="store_true", help="有 active 目标才显示，收口后自动隐藏")
     ap.add_argument("--install", action="store_true", help="写入开机自启并立即拉起")
-    ap.add_argument("--uninstall", action="store_true", help="移除开机自启与配置")
+    ap.add_argument("--uninstall", action="store_true", help="移除面板开机自启（配置保留）")
+    ap.add_argument("--purge-config", action="store_true", help="卸载时连配置文件一起删")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要写入的内容")
     ap.add_argument("--config", action="store_true", help="打开可视化设置窗")
     ap.add_argument("--quit", action="store_true", help="结束正在跑的常驻面板")
@@ -1040,7 +1126,7 @@ def main(argv=None):
     if args.config:
         return run_config(args.smoke)
     if args.uninstall:
-        return uninstall(args.dry_run)
+        return uninstall(args.dry_run, args.purge_config)
     if args.install:
         roots = [os.path.abspath(p) for p in args.watch] or [os.getcwd()]
         return install(roots, args.dry_run)
@@ -1067,8 +1153,12 @@ def main(argv=None):
     if args.auto and not single_instance():
         print("已有一个面板在跑（互斥体 goalkit-panel），本次退出")
         return 0
-    run_gui(roots, taskbar_only=args.taskbar, autohide=args.autohide,
-            smoke_ms=args.smoke, auto=args.auto)
+    try:
+        run_gui(roots, taskbar_only=args.taskbar, autohide=args.autohide,
+                smoke_ms=args.smoke, auto=args.auto)
+    except Exception:
+        log_error("panel crash:\n" + traceback.format_exc())
+        raise
     return 0
 
 

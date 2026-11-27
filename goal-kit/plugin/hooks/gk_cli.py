@@ -14,24 +14,10 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
-PAYLOAD = [
-    ("commands/goal.md", "commands/goal.md"),
-    ("skills/goal/SKILL.md", "skills/goal/SKILL.md"),
-    ("hooks/goal_gate.py", "hooks/goal_gate.py"),
-    ("hooks/gk_core.py", "hooks/gk_core.py"),
-    ("hooks/gk_ops.py", "hooks/gk_ops.py"),
-    ("hooks/gk_report.py", "hooks/gk_report.py"),
-    ("hooks/gk_archive.py", "hooks/gk_archive.py"),
-    ("hooks/gk_panel.py", "hooks/gk_panel.py"),
-    ("hooks/gk_inject.py", "hooks/gk_inject.py"),
-    ("hooks/gk_cdp.py", "hooks/gk_cdp.py"),
-    ("hooks/gk_ledger.py", "hooks/gk_ledger.py"),
-    ("hooks/gk_state.py", "hooks/gk_state.py"),
-    ("hooks/gk_cli.py", "hooks/gk_cli.py"),
-    ("bin/goalkit", "bin/goalkit"),
-    ("bin/goalkit.cmd", "bin/goalkit.cmd"),
-]
+from gk_manifest import PAYLOAD
 ORIGIN_FILE = ".goalkit-origin"
 
 USAGE = """goalkit <command>
@@ -47,6 +33,8 @@ USAGE = """goalkit <command>
   archive     合并多段「## 验收项」，历史压成归档行（改前自动备份）
   panel       目标追踪：底部置顶窄条 + 任务栏进度（--dock / --taskbar / --once）
   inject      把目标进度注入输入框工具栏（CDP，需调试端口 9222）
+  setup       一键：装钩子 + 写面板/注入器自启（--watch 指定项目根）
+  teardown    一键：停面板/注入器 + 删自启（钩子另用 uninstall）
   path        打印 bin 目录；`path --install` 写进 ~/.bashrc，`--uninstall` 撤销
   help        这份说明
 
@@ -238,6 +226,83 @@ def sync_cmd(rest):
     return 0
 
 
+def _alive(pid):
+    if not pid:
+        return False
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def surfaces():
+    """doctor 尾部的展示面体检：自启、进程、CDP。"""
+    sys.path.insert(0, HERE)
+    from gk_panel import load_config, startup_dir
+    cfg = load_config()
+    print("\n面板 / 注入器")
+    for name, pidfile, cmd in (("面板", "goalkit-panel.pid", "goalkit-panel.cmd"),
+                               ("注入器", "goalkit-inject.pid", "goalkit-inject.cmd")):
+        pid = None
+        try:
+            pid = int(open(os.path.expanduser("~/.workbuddy/" + pidfile), encoding="utf-8").read().strip())
+        except Exception:
+            pass
+        on = os.path.isfile(os.path.join(startup_dir(), cmd))
+        print("  %-6s 自启=%-2s 进程=%s" % (name, "有" if on else "无",
+                                           (str(pid) if _alive(pid) else "未运行")))
+    print("  监视目录：%s" % ("、".join(cfg["roots"]) or "（空）"))
+    try:
+        import json as _json
+        import urllib.request
+        with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=2) as r:
+            n = len([x for x in _json.loads(r.read()) if x.get("type") == "page"])
+        print("  CDP     ：可达（%d 个页面）" % n)
+    except Exception:
+        print("  CDP     ：不可达（注入器会等待）")
+
+
+def setup_cmd(rest):
+    scope = "project" if "--project" in rest else "user"
+    roots = [os.path.abspath(rest[i + 1]) for i, x in enumerate(rest[:-1]) if x == "--watch"]
+    args = [sys.executable, os.path.join(ROOT, "install.py"), "--scope", scope]
+    if scope == "project" and "--dir" in rest:
+        args += ["--dir", rest[rest.index("--dir") + 1]]
+    rc = subprocess.call(args)
+    if rc:
+        return rc
+    sys.path.insert(0, HERE)
+    from gk_panel import install as panel_install, load_config, save_config
+    cfg = load_config()
+    if roots:
+        cfg["roots"] = roots
+        save_config(cfg)
+    if not cfg["roots"]:
+        print("! 没有监视目录：请带 --watch D:/作品")
+        return 2
+    panel_install(cfg["roots"])
+    from gk_inject import install as inject_install
+    inject_install(cfg["roots"])
+    return 0
+
+
+def teardown_cmd():
+    sys.path.insert(0, HERE)
+    from gk_panel import quit_panel, uninstall as panel_uninstall
+    from gk_inject import quit_inject, uninstall as inject_uninstall
+    quit_inject(quiet=True)
+    inject_uninstall()
+    quit_panel()
+    panel_uninstall()
+    print("已停止并移除面板 / 注入器的自启；配置与账本保留。")
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ("help", "-h", "--help"):
@@ -249,6 +314,11 @@ def main():
         script = os.path.join(ROOT, "install.py")
         args = [sys.executable, script] + (["--uninstall"] if cmd == "uninstall" else []) + rest
         return subprocess.call(args)
+
+    if cmd == "setup":
+        return setup_cmd(rest)
+    if cmd == "teardown":
+        return teardown_cmd()
 
     if cmd == "path":
         return path_cmd(rest)
@@ -289,8 +359,12 @@ def main():
     try:
         goal_gate.main()
     except SystemExit as exc:
-        return int(exc.code or 0)
-    return 0
+        code = int(exc.code or 0)
+    else:
+        code = 0
+    if cmd in ("doctor", "live"):
+        surfaces()
+    return code
 
 
 if __name__ == "__main__":

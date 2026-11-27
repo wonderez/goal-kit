@@ -130,7 +130,7 @@ def test_panel_collect(tmp_path):
     assert g["next"] == "继续页面 C"
     assert snap["driver"] == os.path.abspath(p)
     head, extra = gk_panel.strip_text(snap)
-    assert head.startswith("◐ ") and "3/20" in head and "1 项待办" in head
+    assert head.startswith("◐ ") and "第 3 轮" in head and "1/2" in head
     assert extra == ""
 
 
@@ -152,12 +152,12 @@ def test_panel_done_and_pending(tmp_path):
     _write_goal(str(tmp_path / "d"), status="done", goal="已完目标")
     snap = gk_panel.collect([str(tmp_path / "d")])
     head, _ = gk_panel.strip_text(snap)
-    assert head.startswith("✓ 已收口")
+    assert head.startswith("✓ ") and "已收口" in head
 
     _write_goal(str(tmp_path / "e"), items=("- [x] 只此一条",), goal="待收口目标")
     snap = gk_panel.collect([str(tmp_path / "e")])
     head, _ = gk_panel.strip_text(snap)
-    assert head.startswith("◑ 待收口")
+    assert head.startswith("◑ ") and "待收口" in head
 
 
 def test_panel_should_show(tmp_path):
@@ -189,7 +189,7 @@ def test_write_startup_merges_config(tmp_path, monkeypatch):
     gk_panel.write_startup([proj])
     cfg = gk_panel.load_config()
     assert cfg["roots"] == [proj]
-    assert cfg["taskbar"] is False and cfg["poll"] == 7, "写启动项不能吞掉其它配置键"
+    assert cfg["panel"]["taskbar"] is False and cfg["panel"]["poll"] == 7, "写启动项不能吞掉其它配置键"
     cmd = os.path.join(gk_panel.startup_dir(), "goalkit-panel.cmd")
     assert os.path.isfile(cmd)
     assert open(cmd, "rb").read().decode("ascii").count("--auto") == 1
@@ -200,16 +200,16 @@ def test_strip_parts_states(tmp_path):
     _write_goal(str(tmp_path / "a"), goal="进行中目标")
     parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "a")]))
     assert parts["state"] == "active"
-    assert parts["progress"] == "3/20 · 1 项待办"
+    assert parts["chip"] == "第 3 轮 · 1/2"
     assert parts["title"] == "进行中目标"
 
     _write_goal(str(tmp_path / "b"), status="done", items=("- [x] 唯一项",), goal="已完成目标")
     parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "b")]))
-    assert parts["state"] == "done" and parts["progress"] == "1/1 · 已收口"
+    assert parts["state"] == "done" and parts["chip"] == "第 3 轮 · 1/1"
 
     _write_goal(str(tmp_path / "c"), items=("- [x] 唯一项",), goal="待收口目标")
     parts = gk_panel.strip_parts(gk_panel.collect([str(tmp_path / "c")]))
-    assert parts["state"] == "pending" and parts["progress"] == "1/1 · 待收口"
+    assert parts["state"] == "pending" and parts["chip"] == "第 3 轮 · 1/1"
 
 
 # ---------- inject（CDP 注入的数据层） ----------
@@ -264,3 +264,28 @@ def test_items_strip_verify(tmp_path):
     _write_goal(str(tmp_path), items=("- [ ] 做 A verify: node -e \"x\"",))
     g = gk_panel.collect([str(tmp_path)])["goals"][0]
     assert g["items"][0]["t"] == "做 A"
+
+
+def test_config_v2_migrates(tmp_path, monkeypatch):
+    import gk_panel
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    gk_panel.save_config({"roots": ["D:/x"], "taskbar": False, "poll": "9s"})
+    cfg = gk_panel.load_config()
+    assert cfg["version"] == 2
+    assert cfg["roots"] == ["D:/x"]
+    assert cfg["panel"]["taskbar"] is False and cfg["panel"]["poll"] == 9
+    gk_panel.save_config({"roots": ["D:/x"], "panel": {"poll": 999}})
+    assert gk_panel.load_config()["panel"]["poll"] == 30
+
+
+def test_view_states(tmp_path):
+    import gk_view
+    base = {"goal": "标题", "used": 2, "max_rounds": 10, "checked": 1, "total": 3,
+            "opened": 2, "evidence": 4, "next": "n", "items": [], "segments": 1}
+    v = gk_view.view(dict(base, status="paused"))
+    assert v["state"] == "paused" and "已暂停" in gk_view.panel_text(v)
+    v = gk_view.view(dict(base, status="active", checked=0, total=0, opened=0))
+    assert v["state"] == "empty" and gk_view.chip_text(v) == "无验收项"
+    v = gk_view.view(dict(base, status="active"), active_count=3)
+    assert v["extra"] == "+2"

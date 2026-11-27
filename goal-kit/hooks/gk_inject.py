@@ -22,6 +22,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from gk_cdp import CDP, CDPError
+import gk_view
 from gk_panel import collect, load_config, log_error
 
 CIRC = 37.699  # 2πr, r=6
@@ -57,6 +58,7 @@ BOOT = r"""
   .gks-pop li.done .gks-mark{color:#7cc4a4}
   .gks-pop li.done .gks-t{color:#8b8b94;text-decoration:line-through}
   .gks-pop .gks-sep{height:1px;background:rgba(255,255,255,.08);margin:8px 0}
+  .gks-pop .gks-warn{color:#e0a04a;font-size:11px;margin:0 0 6px}
   `;
   document.head.appendChild(style);
 
@@ -87,7 +89,7 @@ BOOT = r"""
   const render = () => {
     if (!data || !data.total) { el.style.display = 'none'; pop.style.display = 'none'; return; }
     el.style.display = 'inline-flex';
-    el.querySelector('.gks-txt').textContent = data.checked + '/' + data.total + ' · ' + data.used + '轮';
+    el.querySelector('.gks-txt').textContent = data.chip || '';
     const arc = el.querySelector('.gks-arc');
     const ratio = Math.max(0, Math.min(1, data.checked / data.total));
     arc.style.strokeDashoffset = String(37.699 * (1 - ratio));
@@ -103,8 +105,8 @@ BOOT = r"""
       + (it.done ? '✓' : '○') + '</span><span class="gks-t">' + it.t + '</span></li>').join('')
       ;
     pop.innerHTML = '<h4>' + data.title + '</h4>'
-      + '<div class="gks-meta">第 ' + data.used + ' / ' + data.max + ' 轮 · 已勾 '
-      + data.checked + ' / ' + data.total + ' · 证据 ' + data.evidence + ' 条</div>'
+      + '<div class="gks-meta">' + (data.meta || '') + '</div>'
+      + (data.warning ? '<div class="gks-warn">' + data.warning + '</div>' : '')
       + '<ul>' + items + '</ul>'
       + '<div class="gks-sep"></div>'
       + '<div class="gks-meta" style="margin:0">下一步：' + data.next + '</div>';
@@ -126,7 +128,10 @@ BOOT = r"""
 
   window.__gksProject = () => {
     try {
-      const card = document.querySelector('.cb-agent-card[class*="_selected"]');
+      const anchors = ['.cb-agent-card[class*="_selected"]', '[aria-current="true"]',
+                       '.conversation-item--active', '.conversation-item [class*="selected"]'];
+      let card = null;
+      for (const sel of anchors) { card = document.querySelector(sel); if (card) break; }
       const sec = card && card.closest('.collapsible-section');
       if (!sec) return '';
       const h = sec.querySelector('[class*="header"],[class*="title"]') || sec.firstElementChild;
@@ -154,18 +159,14 @@ def payload(roots):
     g = next((x for x in snap["goals"] if x["path"] == snap["driver"]), None)
     if not g or g["status"] != "active":
         return {"total": 0}
-    body_items = g.get("items") or []
+    v = gk_view.view(g, snap.get("active", 1))
     return {
-        "title": " ".join(g["goal"].split()),
-        "used": g["used"],
-        "max": g["max_rounds"],
-        "checked": g["checked"],
-        "total": g["total"],
-        "left": max(g["total"] - g["checked"], 0),
-        "status": g["status"],
-        "evidence": g["evidence"],
-        "next": g["next"],
-        "items": body_items[:10],
+        "title": v["title"], "chip": gk_view.chip_text(v), "meta": gk_view.meta_line(v),
+        "warning": gk_view.warning(v),
+        "used": v["round"], "max": v["max_rounds"],
+        "checked": v["checked"], "total": v["total"], "left": v["left"],
+        "status": v["state"], "evidence": v["evidence"], "next": v["next"],
+        "items": v["items"],
     }
 
 
@@ -189,18 +190,25 @@ def _pid_path():
     return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-inject.pid")
 
 
-def quit_inject():
+def quit_inject(quiet=False):
     try:
         pid = int(open(_pid_path(), encoding="utf-8").read().strip())
     except Exception:
-        print("没有正在跑的注入器")
+        if not quiet:
+            print("没有正在跑的注入器")
         return 0
     try:
         import subprocess
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-        print("已结束注入器 %d" % pid)
+        if not quiet:
+            print("已结束注入器 %d" % pid)
     except Exception as exc:
-        print("结束失败：%s" % exc)
+        if not quiet:
+            print("结束失败：%s" % exc)
+    try:
+        os.remove(_pid_path())
+    except OSError:
+        pass
     return 0
 
 
@@ -240,41 +248,67 @@ def find_project(name, roots, depth=3):
 
 
 def serve(port, roots, interval):
-    """常驻：等端口 → 注入 → 掉线重连；没 active 目标时胶囊自动隐藏。"""
+    """常驻：所有 WorkBuddy 窗口各注入一份；端口没开就等，掉线重连。"""
     try:
         with open(_pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
     except Exception:
         pass
-    c = None
-    logged_wait = False
+    from gk_cdp import pages as list_pages
+    sessions = {}
+    warned = set()
     while True:
         try:
-            if c is None:
-                c = CDP(port)
-                boot = c.eval(BOOT)
-                log_error("inject: attach port=%d boot=%s" % (port, boot))
-                logged_wait = False
-            if not c.eval("!!window.__gksGoal"):
+            ts = list_pages(port)
+            ids = {t["id"] for t in ts}
+            for tid in list(sessions):
+                if tid not in ids:
+                    try:
+                        sessions[tid]["c"].close()
+                    except Exception:
+                        pass
+                    sessions.pop(tid, None)
+            for t in ts:
+                if t["id"] in sessions or len(sessions) >= 4:
+                    continue
+                c = CDP(port, target=t)
                 c.eval(BOOT)
-            name = project_hint(c)
-            if name:
-                proj = find_project(name, roots)
-                data = payload([proj] if proj else [])
-            else:
-                data = payload(roots)
-            c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
-                   % json.dumps(data, ensure_ascii=False))
+                sessions[t["id"]] = {"c": c}
+                log_error("inject: attach %s" % t["id"][:8])
+            for tid, s in list(sessions.items()):
+                c = s["c"]
+                try:
+                    if not c.eval("!!window.__gksGoal"):
+                        c.eval(BOOT)
+                    name = project_hint(c)
+                    if name:
+                        proj = find_project(name, roots)
+                        data = payload([proj] if proj else [])
+                        if not proj and tid not in warned:
+                            warned.add(tid)
+                            log_error("inject: project '%s' 不在监视目录内，隐藏" % name)
+                    else:
+                        data = payload(roots)
+                        if tid not in warned:
+                            warned.add(tid)
+                            log_error("inject: 找不到当前项目（窗口 %s），按全局显示" % tid[:8])
+                    c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
+                           % json.dumps(data, ensure_ascii=False))
+                except Exception as exc:
+                    log_error("inject: drop %s (%s)" % (tid[:8], exc))
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                    sessions.pop(tid, None)
         except Exception as exc:
-            if not logged_wait:
-                log_error("inject: waiting (%s)" % exc)
-                logged_wait = True
-            try:
-                if c:
-                    c.close()
-            except Exception:
-                pass
-            c = None
+            log_error("inject: waiting (%s)" % exc)
+            for s in sessions.values():
+                try:
+                    s["c"].close()
+                except Exception:
+                    pass
+            sessions.clear()
             time.sleep(5)
             continue
         time.sleep(interval)
@@ -308,7 +342,20 @@ def startup_cmd():
                         "Startup", "goalkit-inject.cmd")
 
 
-def install(spawn=True):
+def install(roots=None, spawn=True):
+    """写自启前确保有监视目录：显式给 --watch，或当前目录已有账本，或配置里已有 roots。"""
+    cfg = load_config()
+    if roots:
+        cfg["roots"] = [os.path.abspath(r) for r in roots]
+        save_config(cfg)
+    if not cfg.get("roots"):
+        cwd = os.getcwd()
+        if os.path.isfile(os.path.join(cwd, "GOAL.md")) or os.path.isdir(os.path.join(cwd, "GOALS")):
+            cfg["roots"] = [cwd]
+            save_config(cfg)
+        else:
+            print("没有监视目录：请用 `goalkit inject --install --watch D:/作品` 指定项目根。")
+            return 2
     exe = sys.executable.replace("python.exe", "pythonw.exe")
     if not os.path.isfile(exe):
         exe = sys.executable
@@ -319,6 +366,7 @@ def install(spawn=True):
     os.makedirs(os.path.dirname(cmd), exist_ok=True)
     with open(cmd, "w", encoding="ascii", newline="\r\n") as f:
         f.write('@echo off\r\nstart "" "%s" "%s" --daemon\r\n' % (exe, script))
+    print("监视目录：%s" % "、".join(load_config()["roots"]))
     print("已写入开机自启：%s" % cmd)
     if spawn:
         import subprocess
@@ -330,6 +378,7 @@ def install(spawn=True):
 
 
 def uninstall():
+    quit_inject(quiet=True)
     cmd = startup_cmd()
     try:
         os.remove(cmd)
@@ -358,7 +407,7 @@ def main(argv=None):
     if args.uninstall:
         return uninstall()
     if args.install:
-        return install()
+        return install([os.path.abspath(p) for p in args.watch] or None)
     if args.remove:
         return remove(args.port)
     roots = [os.getcwd()] + [os.path.abspath(p) for p in args.watch]

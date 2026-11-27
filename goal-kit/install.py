@@ -25,23 +25,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MARK_BEGIN = "# >>> goalkit >>>"
 MARK_END = "# <<< goalkit <<<"
 ORIGIN_FILE = ".goalkit-origin"
-PAYLOAD = [
-    ("commands/goal.md", "commands/goal.md"),
-    ("skills/goal/SKILL.md", "skills/goal/SKILL.md"),
-    ("hooks/goal_gate.py", "hooks/goal_gate.py"),
-    ("hooks/gk_core.py", "hooks/gk_core.py"),
-    ("hooks/gk_ops.py", "hooks/gk_ops.py"),
-    ("hooks/gk_report.py", "hooks/gk_report.py"),
-    ("hooks/gk_archive.py", "hooks/gk_archive.py"),
-    ("hooks/gk_panel.py", "hooks/gk_panel.py"),
-    ("hooks/gk_inject.py", "hooks/gk_inject.py"),
-    ("hooks/gk_cdp.py", "hooks/gk_cdp.py"),
-    ("hooks/gk_ledger.py", "hooks/gk_ledger.py"),
-    ("hooks/gk_state.py", "hooks/gk_state.py"),
-    ("hooks/gk_cli.py", "hooks/gk_cli.py"),
-    ("bin/goalkit", "bin/goalkit"),
-    ("bin/goalkit.cmd", "bin/goalkit.cmd"),
-]
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
+from gk_manifest import PAYLOAD
 
 
 def pick_python():

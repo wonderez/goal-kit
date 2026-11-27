@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.17.3。
+纯 Python 标准库，零依赖。当前版本 1.18.0。
 
 ## 快速开始（5 分钟）
 
@@ -42,6 +42,7 @@
 
 | 版本 | 主要变化 |
 | --- | --- |
+| v1.18 | 统一视图模型、配置 v2、setup/teardown、多窗口注入、doctor 覆盖展示面 |
 | v1.17 | `goalkit inject`：把进度注入输入框工具栏（CDP） |
 | v1.16 | 高 DPI 清晰渲染 + 阿里系字体 + 环形进度图标 |
 | v1.15 | 面板可视化配置（`--config` / 右键）+ 配置热加载 |
@@ -339,7 +340,7 @@ goalkit inject --uninstall # 删除开机自启
 | 项 | 实现 |
 | --- | --- |
 | 位置 | `.cr-input-toolbar__left`，与「+ / main / 允许完全访问」同一行，26px 高 |
-| 内容 | `◐ 7/7 · 5轮`（已勾/总数 · 轮次）；hover 出卡片：目标全文、第 N/50 轮、已勾、证据、**全部**验收项（换行不省略，超高滚动）、下一步 |
+| 内容 | `◐ 第 5 轮 · 7/7`（与窄条同一口径）；hover 出卡片：目标全文、轮次、已勾、证据、**全部**验收项（换行不省略，超高滚动）、下一步 |
 | 范围 | 只显示**当前会话所属项目**的 active 目标（侧栏分组标题 → 目录名）；切到没有目标的项目自动隐藏，不会串台 |
 | 隔离 | 节点前缀 `gks-`；退出或 `--remove` 只删自己的；不碰 WorkDaddy 的 `.wbs-*` |
 | 兜底 | 端口不在（正常启动）→ 报错退出，底部窄条仍在 |
@@ -347,6 +348,20 @@ goalkit inject --uninstall # 删除开机自启
 **安全边界**：9222 是本机调试端口，任何本机程序连上就能在渲染进程执行任意 JS（等同登录态）。
 只在需要时开启，不写进开机自启；不对外暴露。宿主升级改 DOM 时挂载会失败，脚本静态退化，不破坏宿主。
 注入方式借鉴 WorkDaddy（AGPL-3.0）的思路，未复制其代码。
+
+## 统一视图与生命周期（v1.18.0）
+
+三条展示面（`systemMessage` / 底部窄条 / 输入框胶囊）不再各拼文案：
+
+- `hooks/gk_view.py` 输出唯一字段：`title / state / round / checked / total / left / evidence / items / segments`；
+  胶囊 `第 5 轮 · 7/7`、窄条 `第 5 轮 · 7/7 · 3 待办`、预览与 `--once` 全部来自它。
+- 配置升级到 v2：`{version, roots, panel:{taskbar,autohide,poll,ui}, inject:{enabled}}`；
+  v1 扁平配置自动迁移；`poll` 会被解析并夹到 2–30；写入用临时文件 + `os.replace`（原子），手改坏也不会冻结面板。
+- 生命周期收敛：`goalkit setup --watch D:/作品` 一次装好钩子 + 面板 + 注入器；
+  `goalkit teardown` 停进程、删自启，**保留**配置与账本；`panel --uninstall` 不再删共享配置（要删加 `--purge-config`）。
+- `goalkit doctor` 末尾新增“面板 / 注入器”：自启、PID 是否存活、监视目录、CDP 是否可达。
+- 注入器：所有 WorkBuddy 窗口各注入一份（最多 4 个）；项目识别有 4 级锚点兜底；
+  暂停/阻塞的目标在窄条上保留 30 分钟再隐藏；拖动位置写入 `panel.ui`，下次沿用。
 
 ## 十条护栏
 
@@ -504,6 +519,8 @@ goalkit doctor live     # 体检 + 实时对账
 goalkit sync            # 源文件 → 安装位置（改完源文件后跑一下）
 goalkit archive         # 多段账本合并成单段（改前备份）
 goalkit panel           # 底部窄条 + 任务栏（--auto / --config / --install / --once）
+goalkit setup --watch D:/作品   # 一键：钩子 + 面板 + 注入器
+goalkit teardown        # 停两个进程并删自启（账本与配置保留）
 goalkit install --scope user   # 透传给 install.py
 ```
 

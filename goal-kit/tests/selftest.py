@@ -1652,7 +1652,7 @@ def case_panel_once():
         cli = os.path.join(KIT, "hooks", "gk_cli.py")
         r = subprocess.run([PY, cli, "panel", "--once"], capture_output=True, text=True,
                            cwd=d, encoding="utf-8")
-        check("panel：输出窄条文案", "◐" in r.stdout and "3 项待办" in r.stdout, r.stdout[:120])
+        check("panel：输出窄条文案", "◐" in r.stdout and "3 待办" in r.stdout, r.stdout[:120])
         check("panel：列出账本", "active" in r.stdout, r.stdout[:200])
 
         r2 = subprocess.run([PY, cli, "panel", "--json"], capture_output=True, text=True,
