@@ -180,6 +180,27 @@ def _pythonw():
     return exe if os.path.isfile(exe) else sys.executable
 
 
+def pid_path():
+    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.pid")
+
+
+def quit_panel():
+    """结束正在跑的常驻面板（Esc 只是暂时隐藏，不再等于退出）。"""
+    try:
+        with open(pid_path(), encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except Exception:
+        print("没有正在跑的面板")
+        return 0
+    try:
+        import subprocess
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        print("已结束面板进程 %d" % pid)
+    except Exception as exc:
+        print("结束失败：%s" % exc)
+    return 0
+
+
 def _script():
     """自启应指向"已安装副本"，避免仓库搬家后失效。"""
     deployed = os.path.join(os.path.expanduser("~"), ".workbuddy", "hooks", "gk_panel.py")
@@ -377,6 +398,51 @@ class _Taskbar:
                 pass
 
 
+def _assert_topmost(root):
+    """重新声明 HWND_TOPMOST：别的置顶窗口不会把窄条压下去。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = int(root.winfo_id())
+        # SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE
+        ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+    except Exception:
+        pass
+
+
+def _workarea():
+    """可用工作区（排除任务栏）。拿不到就退回整屏。"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class RECT(ctypes.Structure):
+                _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                            ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+            r = RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):
+                return r.left, r.top, r.right, r.bottom
+        except Exception:
+            pass
+    return 0, 0, 0, 0
+
+
+def log_error(text):
+    """把异常写进 ~/.workbuddy/goalkit-panel.log，pythonw 下没有控制台只能靠它。"""
+    try:
+        path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.isfile(path) and os.path.getsize(path) > 200000:
+            os.replace(path, path + ".1")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (time.strftime("%m-%d %H:%M:%S"), text.rstrip()))
+    except Exception:
+        pass
+
+
 def _fg_name():
     """前台窗口的进程名（小写），拿不到就返回空串。"""
     if os.name != "nt":
@@ -459,12 +525,17 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     last_scan = time.time()
 
     root = tk.Tk()
+    root.report_callback_exception = lambda *a: log_error("".join(traceback.format_exception(*a)))
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=BG)
     w, h = 430, 38
-    x = (root.winfo_screenwidth() - w) // 2
-    y = root.winfo_screenheight() - h - 14
+    wa = _workarea()
+    right = wa[2] or root.winfo_screenwidth()
+    bottom = wa[3] or root.winfo_screenheight()
+    left = wa[0]
+    x = left + (right - left - w) // 2
+    y = bottom - h - 12          # 任务栏之上，别被它盖住
     root.geometry("%dx%d+%d+%d" % (w, h, x, y))
     if taskbar_only or auto:
         root.withdraw()
@@ -533,6 +604,14 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
 
     def refresh():
         nonlocal hwnds, last_scan, roots, want_taskbar, autohide, poll
+        try:
+            _refresh()
+        except Exception:
+            log_error(traceback.format_exc())
+        root.after(poll * 1000, refresh)
+
+    def _refresh():
+        nonlocal hwnds, last_scan, roots, want_taskbar, autohide, poll
         cfg = load_config()      # 设置窗保存后，下个周期自动生效
         want_taskbar = bool(cfg.get("taskbar", True))
         autohide = bool(cfg.get("autohide", False))
@@ -557,8 +636,10 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             else:
                 for h_ in hwnds:
                     taskbar.clear(h_)
+        if not taskbar_only and root.winfo_viewable():
+            _assert_topmost(root)
         if auto and not taskbar_only:
-            want = should_show(s)
+            want = should_show(s) and time.time() >= suppress["until"]
             if want and not root.winfo_viewable():
                 root.deiconify()
                 root.attributes("-topmost", True)
@@ -573,8 +654,6 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             elif not root.winfo_viewable():
                 root.deiconify()
                 root.attributes("-topmost", True)
-        root.after(poll * 1000, refresh)
-
     # 拖动
     drag = {"x": 0, "y": 0}
 
@@ -587,11 +666,24 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     canvas.bind("<Button-1>", lambda e: (start(e), toggle()))
     canvas.bind("<B1-Motion>", move)
     canvas.bind("<Button-3>", lambda e: open_config())
-    root.bind("<Escape>", lambda e: (close_popup(), root.destroy()))
+    suppress = {"until": 0.0}
+
+    def hide_temporarily(_=None):
+        close_popup()
+        suppress["until"] = time.time() + 1800
+        root.withdraw()
+        log_error("panel hide: 30 min")
+
+    root.bind("<Escape>", hide_temporarily)
 
     def bye():
         for h_ in hwnds:
             taskbar.clear(h_)
+        log_error("panel exit: normal")
+        try:
+            os.remove(pid_path())
+        except OSError:
+            pass
         root.destroy()
 
     def open_config():
@@ -604,6 +696,12 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             pass
 
     root.protocol("WM_DELETE_WINDOW", bye)
+    try:
+        with open(pid_path(), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
+    log_error("panel start: auto=%s taskbar=%s roots=%d pid=%d" % (auto, want_taskbar, len(roots), os.getpid()))
     refresh()
     if smoke_ms:
         root.after(int(smoke_ms), bye)
@@ -781,9 +879,12 @@ def main(argv=None):
     ap.add_argument("--uninstall", action="store_true", help="移除开机自启与配置")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要写入的内容")
     ap.add_argument("--config", action="store_true", help="打开可视化设置窗")
+    ap.add_argument("--quit", action="store_true", help="结束正在跑的常驻面板")
     ap.add_argument("--watch", action="append", default=[], help="额外扫描的项目目录（可重复）")
     args = ap.parse_args(argv)
 
+    if args.quit:
+        return quit_panel()
     if args.config:
         return run_config(args.smoke)
     if args.uninstall:
@@ -809,6 +910,8 @@ def main(argv=None):
         return 0
     if os.name != "nt" and (args.taskbar or not args.dock):
         print("提示：任务栏进度仅 Windows 可用；这里只显示窄条")
+    if args.auto:
+        sys.excepthook = lambda *a: log_error("".join(traceback.format_exception(*a)))
     if args.auto and not single_instance():
         print("已有一个面板在跑（互斥体 goalkit-panel），本次退出")
         return 0
