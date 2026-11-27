@@ -17,147 +17,24 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import gk_consts
+import gk_lifecycle as lc
 import gk_sessions
 import gk_view
 from gk_cdp import CDP
 from gk_panel import collect, load_config, save_config, log_error
+from gk_log import swallow
 
-BOOT = r"""
-(() => {
-  if (window.__gksGoal) { window.__gksGoal.mount(); return 'exists'; }
-  const CHIP = 'gks-goal-chip';
-  const style = document.createElement('style');
-  style.id = 'gks-goal-style';
-  style.textContent = `
-  .gks-chip{display:none;align-items:center;gap:6px;height:26px;padding:0 9px;margin-left:6px;
-    border-radius:8px;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.05);
-    color:#d6d6dc;font:12px/1 -apple-system,"Microsoft YaHei UI",sans-serif;white-space:nowrap;
-    user-select:none;cursor:default;flex:0 0 auto}
-  .gks-chip:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.16)}
-  .gks-ring{width:14px;height:14px;display:inline-flex;flex:0 0 14px}
-  .gks-ring svg{width:14px;height:14px;transform:rotate(-90deg)}
-  .gks-track{fill:none;stroke:rgba(255,255,255,.18);stroke-width:2}
-  .gks-arc{fill:none;stroke:#7cc4a4;stroke-width:2;stroke-linecap:round;
-    stroke-dasharray:37.699;stroke-dashoffset:37.699;transition:stroke-dashoffset .4s}
-  .gks-pop{position:fixed;z-index:2147483000;width:388px;padding:10px 12px;border-radius:10px;
-    background:#1c1c20;border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 32px rgba(0,0,0,.45);
-    color:#e6e6ea;font:12px/1.5 -apple-system,"Microsoft YaHei UI",sans-serif;display:none;
-    box-sizing:border-box;overflow:auto}
-  .gks-pop h4{margin:0 0 4px;font-size:12px;font-weight:600;color:#f0f0f4;
-    white-space:normal;word-break:break-word}
-  .gks-pop .gks-meta{color:#8f8f98;font-size:11px;margin-bottom:8px}
-  .gks-pop ul{list-style:none;margin:0;padding:0;max-height:46vh;overflow:auto}
-  .gks-pop li{display:flex;gap:6px;padding:3px 0;color:#c9c9d1;min-width:0}
-  .gks-pop li .gks-mark{width:14px;flex:0 0 14px;color:#6f6f78;text-align:center}
-  .gks-pop li.done .gks-mark{color:#7cc4a4}
-  .gks-pop li.done .gks-t{color:#8b8b94;text-decoration:line-through}
-  .gks-pop li .gks-t{flex:1;min-width:0;white-space:normal;word-break:break-word;line-height:1.45}
-  .gks-pop .gks-sep{height:1px;background:rgba(255,255,255,.08);margin:8px 0}
-  `;
-  document.head.appendChild(style);
+def _load_boot():
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inject.js")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return "(() => 'no-inject-js')()"
 
-  const el = document.createElement('div');
-  el.id = CHIP;
-  el.className = 'gks-chip';
-  el.innerHTML = '<span class="gks-ring"><svg viewBox="0 0 16 16">'
-    + '<circle class="gks-track" cx="8" cy="8" r="6"></circle>'
-    + '<circle class="gks-arc" cx="8" cy="8" r="6"></circle></svg></span>'
-    + '<span class="gks-txt"></span>';
 
-  const pop = document.createElement('div');
-  pop.className = 'gks-pop';
-  document.body.appendChild(pop);
-
-  const mount = () => {
-    const left = document.querySelector('.cr-input-toolbar__left')
-      || document.querySelector('.cr-input-toolbar');
-    if (left && !left.contains(el)) left.appendChild(el);
-  };
-  mount();
-  const mo = new MutationObserver(() => { if (!document.getElementById(CHIP)) mount(); });
-  mo.observe(document.body, { childList: true, subtree: true });
-
-  window.__gksContext = () => {
-    try {
-      const anchors = ['.cb-agent-card[class*="_selected"]', '[aria-current="true"]',
-                       '.conversation-item--active', '.conversation-item [class*="selected"]'];
-      let card = null;
-      for (const sel of anchors) {
-        for (const c of document.querySelectorAll(sel)) {
-          if (c.closest('.collapsible-section')) { card = c; break; }
-        }
-        if (card) break;
-      }
-      const lines = card ? (card.innerText || '').trim().split(String.fromCharCode(10)) : [];
-      const title = (lines[0] || '').trim();
-      const sec = card && card.closest('.collapsible-section');
-      let project = '';
-      if (sec) {
-        const h = sec.querySelector('[class*="header"],[class*="title"]') || sec.firstElementChild;
-        project = ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
-        if (project === '全部') project = '';
-      }
-      return { project: project, title: title };
-    } catch (e) { return { project: '', title: '' }; }
-  };
-  window.__gksProject = () => window.__gksContext().project;
-
-  let data = null;
-  let hideTimer = 0;
-
-  const fillPop = () => {
-    if (!data) return;
-    const items = (data.items || []).map(it =>
-      '<li class="' + (it.done ? 'done' : '') + '"><span class="gks-mark">'
-      + (it.done ? '✓' : '○') + '</span><span class="gks-t">' + it.t + '</span></li>').join('');
-    pop.innerHTML = '<h4>' + data.title + '</h4>'
-      + '<div class="gks-meta">' + (data.meta || '') + '</div>'
-      + '<ul>' + items + '</ul>'
-      + (data.next ? '<div class="gks-sep"></div><div class="gks-meta" style="margin:0">下一步：'
-         + data.next + '</div>' : '');
-  };
-
-  const showPop = () => {
-    if (!data || !data.total) return;
-    fillPop();
-    pop.style.display = 'block';
-    const r = el.getBoundingClientRect();
-    pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 404)) + 'px';
-    pop.style.top = 'auto';
-    pop.style.bottom = (window.innerHeight - r.top + 8) + 'px';
-    pop.style.maxHeight = Math.max(160, r.top - 12) + 'px';
-  };
-  const hidePop = () => { pop.style.display = 'none'; };
-
-  el.addEventListener('mouseenter', () => { clearTimeout(hideTimer); showPop(); });
-  el.addEventListener('mouseleave', () => { hideTimer = setTimeout(hidePop, 150); });
-  pop.addEventListener('mouseenter', () => clearTimeout(hideTimer));
-  pop.addEventListener('mouseleave', hidePop);
-  window.addEventListener('scroll', hidePop, true);
-
-  window.__gksGoal = {
-    update(d) {
-      data = d;
-      if (!d || !d.total) { el.style.display = 'none'; hidePop(); return; }
-      el.style.display = 'inline-flex';
-      el.querySelector('.gks-txt').textContent = d.chip || '';
-      const arc = el.querySelector('.gks-arc');
-      const ratio = Math.max(0, Math.min(1, d.checked / d.total));
-      arc.style.strokeDashoffset = String(37.699 * (1 - ratio));
-      arc.style.stroke = d.status === 'active' ? '#7cc4a4' : '#8a8a93';
-      if (pop.style.display === 'block') fillPop();
-    },
-    mount,
-    remove() {
-      mo.disconnect();
-      el.remove(); pop.remove();
-      const s = document.getElementById('gks-goal-style'); if (s) s.remove();
-      delete window.__gksGoal;
-    }
-  };
-  return 'ok';
-})()
-"""
+BOOT = _load_boot()
 
 
 def payload(roots):
@@ -173,18 +50,6 @@ def payload(roots):
     }
 
 
-def _alive(pid):
-    try:
-        import ctypes
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
-        if h:
-            ctypes.windll.kernel32.CloseHandle(h)
-            return True
-    except Exception:
-        pass
-    return False
-
-
 _LOCK = {"f": None}
 
 
@@ -194,7 +59,7 @@ def _acquire_lock():
         return True
     try:
         import msvcrt
-        f = open(_pid_path() + ".lock", "a+")
+        f = open(lc.pid_path("inject") + ".lock", "a+")
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         _LOCK["f"] = f
         return True
@@ -203,28 +68,14 @@ def _acquire_lock():
 
 
 def _pid_path():
-    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-inject.pid")
+    return lc.pid_path("inject")
 
 
 def quit_inject(quiet=False):
-    try:
-        pid = int(open(_pid_path(), encoding="utf-8").read().strip())
-    except Exception:
-        if not quiet:
-            print("没有正在跑的注入器")
-        return 0
-    try:
-        import subprocess
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-        if not quiet:
-            print("已结束注入器 %d" % pid)
-    except Exception as exc:
-        if not quiet:
-            print("结束失败：%s" % exc)
-    try:
-        os.remove(_pid_path())
-    except OSError:
-        pass
+    """安全停止：pid 与创建时间都对得上才杀（见 gk_lifecycle.stop）。"""
+    killed = lc.stop("inject")
+    if not quiet:
+        print("已结束注入器" if killed else "没有正在跑的注入器")
     return 0
 
 
@@ -235,8 +86,8 @@ def context(c):
         if isinstance(raw, dict):
             return {"project": (raw.get("project") or "").strip(),
                     "title": (raw.get("title") or "").strip()}
-    except Exception:
-        pass
+    except Exception as _e:
+        swallow("gk_inject:89", _e)
     try:
         return {"project": (c.eval("window.__gksProject ? window.__gksProject() : ''") or "").strip(),
                 "title": ""}
@@ -248,26 +99,33 @@ def project_hint(c):
     return context(c).get("project", "")
 
 
-def pointer(max_age=600):
-    """钩子在每次 Stop 写下所在目录：最可靠的"当前会话"信号。"""
+def pointer_state():
+    """(cwd 或 None, 是否过期)。文件不存在 → (None, False)；过期 → (None, True)。"""
+    path = os.path.join(lc.HOME, "goalkit-current.json")
     try:
-        path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-current.json")
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        if time.time() - float(d.get("ts") or 0) <= max_age:
-            cwd = d.get("cwd") or ""
-            if cwd and os.path.isdir(cwd):
-                return os.path.normpath(cwd)
+    except FileNotFoundError:
+        return None, False
     except Exception:
-        pass
-    return None
+        return None, True
+    age = time.time() - float(d.get("ts") or 0)
+    if age > gk_consts.POINTER_TTL_S:
+        return None, True
+    cwd = d.get("cwd") or ""
+    if cwd and os.path.isdir(cwd):
+        return os.path.normpath(cwd), False
+    return None, True
 
 
 def resolve_dir(ctx, roots):
-    """返回 (目录, 来源)：current → session → roots → miss。"""
-    cur = pointer()
+    """返回 (目录, 来源)：current → stale(隐藏) → session → roots → miss。"""
+    cur, stale = pointer_state()
     if cur:
         return cur, "current"
+    if stale:
+        # 指针过期说明最近没有任何一轮在跑；此时侧栏选中类不可信，宁可隐藏
+        return None, "stale"
     title = ctx.get("title") or ""
     project = ctx.get("project") or ""
     if title:
@@ -282,14 +140,17 @@ def resolve_dir(ctx, roots):
 
 
 def find_project(name, roots, depth=3):
-    """在监视根目录里按目录名找项目，最多往下 3 层；缓存 5 分钟。"""
+    """在监视根目录里按目录名找项目，最多往下 3 层；缓存键含 roots。"""
     if not name:
         return None
-    key = name.lower()
+    key = (name.lower(), tuple(roots))
     hit = _FIND_CACHE.get(key)
-    if hit and time.time() - hit[1] < 300:
-        return hit[0]
+    if hit:
+        ttl = gk_consts.FIND_TTL_S if hit[0] else gk_consts.FIND_MISS_S
+        if time.time() - hit[1] < ttl:
+            return hit[0]
     skip = {"node_modules", ".git", "__pycache__", "venv", ".venv", "dist", "build"}
+    found = None
     for root in roots:
         root = os.path.abspath(root)
         base = root.count(os.sep)
@@ -298,11 +159,13 @@ def find_project(name, roots, depth=3):
                 dirnames[:] = []
                 continue
             dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
-            if os.path.basename(dirpath).lower() == key:
-                _FIND_CACHE[key] = (dirpath, time.time())
-                return dirpath
-    _FIND_CACHE[key] = (None, time.time())
-    return None
+            if os.path.basename(dirpath).lower() == key[0]:
+                found = dirpath
+                break
+        if found:
+            break
+    _FIND_CACHE[key] = (found, time.time())
+    return found
 
 
 _FIND_CACHE = {}
@@ -310,11 +173,7 @@ _FIND_CACHE = {}
 
 def serve(port, roots, interval):
     """常驻：每个窗口一枚胶囊；解析链 会话索引 → 监视目录 → 记忆 → 隐藏。"""
-    try:
-        with open(_pid_path(), "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-    except Exception:
-        pass
+    lc.write_pid("inject", "gk_inject.py")
     from gk_cdp import pages as list_pages
     sessions = {}
     while True:
@@ -326,8 +185,8 @@ def serve(port, roots, interval):
                 if tid not in ids:
                     try:
                         sessions[tid]["c"].close()
-                    except Exception:
-                        pass
+                    except Exception as _e:
+                        swallow("gk_inject:188", _e)
                     sessions.pop(tid, None)
             for t in ts:
                 if t["id"] in sessions or len(sessions) >= 4:
@@ -346,7 +205,7 @@ def serve(port, roots, interval):
                         continue
                     ctx = context(c)
                     cwd, src = resolve_dir(ctx, roots)
-                    if not cwd and s["path"] and time.time() - s["at"] < 15:
+                    if not cwd and s["path"] and time.time() - s["at"] < gk_consts.MEMORY_S:
                         cwd, src = s["path"], "memory"
                     if not cwd:
                         c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
@@ -361,16 +220,16 @@ def serve(port, roots, interval):
                     log_error("inject: drop %s (%s)" % (tid[:8], exc))
                     try:
                         c.close()
-                    except Exception:
-                        pass
+                    except Exception as _e:
+                        swallow("gk_inject:223", _e)
                     sessions.pop(tid, None)
         except Exception as exc:
             log_error("inject: waiting (%s)" % exc)
             for s in sessions.values():
                 try:
                     s["c"].close()
-                except Exception:
-                    pass
+                except Exception as _e:
+                    swallow("gk_inject:231", _e)
             sessions.clear()
             time.sleep(5)
             continue
@@ -402,9 +261,7 @@ def remove(port):
 
 
 def startup_cmd():
-    appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs",
-                        "Startup", "goalkit-inject.cmd")
+    return os.path.join(lc.startup_dir(), "goalkit-inject.cmd")
 
 
 def install(roots=None, spawn=True):
@@ -455,8 +312,8 @@ def uninstall():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="goalkit inject")
-    ap.add_argument("--port", type=int, default=9222)
-    ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--port", type=int, default=gk_consts.CDP_PORT)
+    ap.add_argument("--interval", type=float, default=gk_consts.INJECT_INTERVAL_S)
     ap.add_argument("--watch", action="append", default=[])
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--remove", action="store_true")

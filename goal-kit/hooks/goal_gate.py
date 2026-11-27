@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import time
+from gk_log import swallow
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -55,8 +56,8 @@ def remember_cwd(event):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"cwd": os.path.normpath(cwd), "ts": time.time()}, f, ensure_ascii=False)
         os.replace(tmp, path)
-    except Exception:
-        pass
+    except Exception as _e:
+        swallow("goal_gate:59", _e)
 
 
 def main():

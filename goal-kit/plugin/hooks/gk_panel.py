@@ -23,7 +23,12 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import gk_consts
+import gk_lifecycle as lc
 import gk_view
+from gk_config import DEFAULTS, config_path, load_config, save_config
+from gk_log import log_error
+from gk_taskbar import _Taskbar, _assert_topmost, _win
 from gk_ledger import (ITEM_ANY, evidence_lines, fget, items_body, open_items, checked_items,
                        section, split_front)
 from gk_state import load_state
@@ -81,7 +86,25 @@ def _last_round(path):
     return latest
 
 
+_GOAL_CACHE = {}
+
+
 def read_goal(path):
+    key = None
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+        if key in _GOAL_CACHE:
+            return _GOAL_CACHE[key]
+    except OSError:
+        return None
+    val = _read_goal_uncached(path)
+    if key is not None:
+        _GOAL_CACHE[key] = val
+    return val
+
+
+def _read_goal_uncached(path):
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
@@ -156,73 +179,8 @@ def should_show(snap, grace=1800):
 
 # ---------- 自启与单实例 ----------
 
-def config_path():
-    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.json")
-
-
-DEFAULTS = {
-    "version": 2,
-    "roots": [],
-    "panel": {"taskbar": True, "autohide": False, "poll": 3, "ui": {}},
-    "inject": {"enabled": True},
-}
-
-
-def _norm(cfg):
-    """迁移 v1 扁平配置 + 校验，永不抛错。"""
-    out = {"version": 2, "roots": [], "panel": dict(DEFAULTS["panel"]), "inject": dict(DEFAULTS["inject"])}
-    if not isinstance(cfg, dict):
-        return out
-    roots = cfg.get("roots")
-    if isinstance(roots, list):
-        out["roots"] = [r for r in roots if isinstance(r, str) and r.strip()]
-    panel = cfg.get("panel") if isinstance(cfg.get("panel"), dict) else cfg  # v1 平铺
-    for k in ("taskbar", "autohide"):
-        if k in panel:
-            out["panel"][k] = bool(panel[k])
-    try:
-        poll = int(re.sub(r"\D", "", str(panel.get("poll", 3))) or 3)
-    except Exception:
-        poll = 3
-    out["panel"]["poll"] = max(2, min(30, poll))
-    if isinstance(panel.get("ui"), dict):
-        ui = {}
-        for k in ("x", "y"):
-            try:
-                ui[k] = int(panel["ui"][k])
-            except Exception:
-                pass
-        out["panel"]["ui"] = ui
-    inj = cfg.get("inject") if isinstance(cfg.get("inject"), dict) else {}
-    if "enabled" in inj:
-        out["inject"]["enabled"] = bool(inj["enabled"])
-    return out
-
-
-def load_config():
-    try:
-        with open(config_path(), encoding="utf-8") as f:
-            return _norm(json.load(f))
-    except Exception:
-        return _norm({})
-
-
-def save_config(data):
-    """原子写：临时文件 + os.replace，避免读到半截 JSON。"""
-    path = config_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    cfg = _norm(data)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
-    return path
-
-
 def startup_dir():
-    appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+    return lc.startup_dir()
 
 
 def startup_script(pythonw, script):
@@ -236,28 +194,16 @@ def startup_script(pythonw, script):
 
 
 def _pythonw():
-    exe = sys.executable.replace("python.exe", "pythonw.exe")
-    return exe if os.path.isfile(exe) else sys.executable
+    return lc.pythonw()
 
 
 def pid_path():
-    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.pid")
+    return lc.pid_path("panel")
 
 
 def quit_panel():
-    """结束正在跑的常驻面板（Esc 只是暂时隐藏，不再等于退出）。"""
-    try:
-        with open(pid_path(), encoding="utf-8") as f:
-            pid = int(f.read().strip())
-    except Exception:
-        print("没有正在跑的面板")
-        return 0
-    try:
-        import subprocess
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-        print("已结束面板进程 %d" % pid)
-    except Exception as exc:
-        print("结束失败：%s" % exc)
+    """安全停止：pid 与创建时间都对得上才杀（见 gk_lifecycle.stop）。"""
+    print("已结束面板进程" if lc.stop("panel") else "没有正在跑的面板")
     return 0
 
 
@@ -269,34 +215,29 @@ def _script():
 
 def spawn_auto():
     """立即拉起一个 --auto 实例；脱离当前进程，关掉终端也不退。目录读配置。"""
-    args = [_pythonw(), _script(), "--auto"]
-    flags = 0
-    if os.name == "nt":
-        flags = 0x00000008 | 0x00000200      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     try:
-        import subprocess
-        subprocess.Popen(args, creationflags=flags, close_fds=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        lc.spawn(_script(), "--auto")
         return True
     except Exception as exc:
         print("! 启动失败：%s" % exc)
         return False
 
 
-_SINGLE = {"handle": None}
+_SINGLE = {"f": None}
 
 
 def single_instance():
-    """同名互斥体：已有实例返回 False，避免开一堆窄条。"""
+    """文件锁：已有实例返回 False，避免开一堆窄条；进程退出自动释放。"""
     if os.name != "nt":
         return True
     try:
-        import ctypes
-        h = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\goalkit-panel")
-        _SINGLE["handle"] = h
-        return ctypes.windll.kernel32.GetLastError() != 183
-    except Exception:
+        import msvcrt
+        f = open(pid_path() + ".lock", "a+")
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        _SINGLE["f"] = f
         return True
+    except Exception:
+        return False
 
 
 def write_startup(roots, extra=None):
@@ -401,100 +342,6 @@ def strip_text(snap):
 
 # ---------- Windows：任务栏进度 ----------
 
-class _Taskbar:
-    """ITaskbarList3 的最小封装（ctypes，无第三方依赖）。非 Windows 上为空实现。"""
-
-    CLSID = "{56FDF344-FD6D-11d0-958A-006097C9A090}"
-    # 优先 ITaskbarList4（继承 v3 的进度接口）；部分系统上 v3 的 IID 会 E_NOINTERFACE
-    IIDS = ("{C43DC798-95D1-4BEA-9030-BB99E2983A1A}", "{EA1AFB91-9E28-4B86-90E9-9E9F8A5EEA84}")
-
-    def __init__(self):
-        self.ok = False
-        self.ptr = None
-        if os.name != "nt":
-            return
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class GUID(ctypes.Structure):
-                _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD),
-                            ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
-
-            ole32 = ctypes.windll.ole32
-            ole32.CLSIDFromString.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(GUID)]
-            ole32.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), ctypes.c_void_p,
-                                               wintypes.DWORD, ctypes.POINTER(GUID),
-                                               ctypes.POINTER(ctypes.c_void_p)]
-            ole32.CoCreateInstance.restype = ctypes.c_long
-            ole32.CoInitialize(None)
-
-            def guid(s):
-                g = GUID()
-                ole32.CLSIDFromString(s, ctypes.byref(g))
-                return g
-
-            p = ctypes.c_void_p()
-            clsid = guid(self.CLSID)
-            for iid in self.IIDS:
-                hr = ole32.CoCreateInstance(ctypes.byref(clsid), None, 1,
-                                            ctypes.byref(guid(iid)), ctypes.byref(p))
-                if hr == 0 and p:
-                    break
-                p = ctypes.c_void_p()
-            if not p:
-                return
-
-            vtbl = ctypes.cast(p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-            self._ct = ctypes
-            self._HrInit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtbl[3])
-            self._SetState = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                wintypes.HWND, ctypes.c_int)(vtbl[10])
-            self._SetValue = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND,
-                                                ctypes.c_ulonglong, ctypes.c_ulonglong)(vtbl[9])
-            self._SetTip = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND,
-                                              ctypes.c_wchar_p)(vtbl[19])
-            if self._HrInit(p) != 0:
-                return
-            self.ptr = p
-            self.ok = True
-        except Exception:
-            self.ok = False
-
-    def apply(self, hwnd, done, total, tip):
-        if not self.ok or not hwnd:
-            return
-        try:
-            if total <= 0:
-                self._SetState(self.ptr, hwnd, 0)
-            else:
-                self._SetState(self.ptr, hwnd, 2)
-                self._SetValue(self.ptr, hwnd, int(done), int(total))
-            self._SetTip(self.ptr, hwnd, tip)
-        except Exception:
-            pass
-
-    def clear(self, hwnd):
-        if self.ok and hwnd:
-            try:
-                self._SetState(self.ptr, hwnd, 0)
-            except Exception:
-                pass
-
-
-def _assert_topmost(root):
-    """重新声明 HWND_TOPMOST：别的置顶窗口不会把窄条压下去。"""
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-        hwnd = int(root.winfo_id())
-        # SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE
-        ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
-    except Exception:
-        pass
-
-
 def _workarea():
     """可用工作区（排除任务栏）。拿不到就退回整屏。"""
     if os.name == "nt":
@@ -509,26 +356,9 @@ def _workarea():
             r = RECT()
             if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):
                 return r.left, r.top, r.right, r.bottom
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_panel:360", _e)
     return 0, 0, 0, 0
-
-
-def log_error(text):
-    """把异常写进 ~/.workbuddy/goalkit-panel.log，pythonw 下没有控制台只能靠它。"""
-    try:
-        path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.log")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if os.path.isfile(path) and os.path.getsize(path) > 1000000:
-            for i in (2, 1):
-                src = path + ("" if i == 1 else ".1")
-                dst = path + ".%d" % i
-                if os.path.isfile(src):
-                    os.replace(src, dst)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (time.strftime("%m-%d %H:%M:%S"), text.rstrip()))
-    except Exception:
-        pass
 
 
 def _fg_name():
@@ -555,49 +385,6 @@ def _fg_name():
         return ""
 
 
-def _win():
-    """枚举顶层窗口，返回 (WorkBuddy 窗口列表, 前台进程名)。"""
-    if os.name != "nt":
-        return [], ""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
-
-        def proc_name(pid):
-            h = k32.OpenProcess(0x1000, False, pid)
-            if not h:
-                return ""
-            buf = ctypes.create_unicode_buffer(1024)
-            size = wintypes.DWORD(1024)
-            k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
-            k32.CloseHandle(h)
-            return os.path.basename(buf.value).lower()
-
-        found = []
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def cb(hwnd, _):
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            pid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if proc_name(pid.value) == "workbuddy.exe":
-                found.append(hwnd)
-            return True
-
-        user32.EnumWindows(cb, 0)
-        fg = user32.GetForegroundWindow()
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
-        return found, proc_name(pid.value)
-    except Exception:
-        return [], ""
-
-
-# ---------- 窄条（B） ----------
-
 _DPI = {"scale": 1.0, "done": False}
 
 
@@ -612,18 +399,18 @@ def enable_dpi():
             if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
                 _DPI["done"] = True
                 return
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_panel:403", _e)
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
             _DPI["done"] = True
             return
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_panel:409", _e)
         ctypes.windll.user32.SetProcessDPIAware()
         _DPI["done"] = True
-    except Exception:
-        pass
+    except Exception as _e:
+        swallow("gk_panel:413", _e)
 
 
 def _apply_scale(root):
@@ -631,14 +418,14 @@ def _apply_scale(root):
     dpi = 96.0
     try:
         dpi = float(root.winfo_fpixels("1i"))
-    except Exception:
-        pass
+    except Exception as _e:
+        swallow("gk_panel:422", _e)
     scale = max(1.0, round(dpi / 96.0, 2))
     _DPI["scale"] = scale
     try:
         root.tk.call("tk", "scaling", dpi / 72.0)
-    except Exception:
-        pass
+    except Exception as _e:
+        swallow("gk_panel:428", _e)
     return scale
 
 
@@ -698,8 +485,8 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
         ux, uy = int(ui.get("x")), int(ui.get("y"))
         if 0 <= ux <= right - w and 0 <= uy <= bottom - h:
             x, y = ux, uy
-    except Exception:
-        pass
+    except Exception as _e:
+        swallow("gk_panel:489", _e)
     root.geometry("%dx%d+%d+%d" % (w, h, x, y))
     if taskbar_only or auto:
         root.withdraw()
@@ -751,8 +538,8 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
         if popup["win"] is not None:
             try:
                 popup["win"].destroy()
-            except Exception:
-                pass
+            except Exception as _e:
+                swallow("gk_panel:542", _e)
             popup["win"] = None
 
     def open_popup(snap):
@@ -881,21 +668,25 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
                 root.attributes("-topmost", True)
 
     # 拖动
-    drag = {"x": 0, "y": 0}
+    drag = {"x": 0, "y": 0, "moved": False}
 
     def start(e):
         drag["x"], drag["y"] = e.x_root - root.winfo_x(), e.y_root - root.winfo_y()
 
     def move(e):
+        drag["moved"] = True
         root.geometry("+%d+%d" % (e.x_root - drag["x"], e.y_root - drag["y"]))
 
     def save_pos(_=None):
+        if not drag["moved"]:
+            return
+        drag["moved"] = False
         try:
             data = load_config()
             data["panel"]["ui"] = {"x": root.winfo_x(), "y": root.winfo_y()}
             save_config(data)
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_panel:689", _e)
 
     canvas.bind("<Button-1>", lambda e: (start(e), toggle()))
     canvas.bind("<ButtonRelease-1>", save_pos)
@@ -919,15 +710,11 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             import subprocess
             subprocess.Popen([_pythonw(), _script(), "--config"], close_fds=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_panel:714", _e)
 
     root.protocol("WM_DELETE_WINDOW", bye)
-    try:
-        with open(pid_path(), "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-    except Exception:
-        pass
+    lc.write_pid("panel", "gk_panel.py")
     log_error("panel start: auto=%s taskbar=%s roots=%d pid=%d scale=%.2f"
               % (auto, want_taskbar, len(roots), os.getpid(), S))
     refresh()

@@ -4,7 +4,10 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -340,12 +343,87 @@ def test_remember_cwd(tmp_path, monkeypatch):
 def test_resolve_prefers_pointer(tmp_path, monkeypatch):
     import time
     import gk_inject
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(gk_inject.lc, "HOME", str(tmp_path))
     proj = tmp_path / "A"
     proj.mkdir()
-    p = tmp_path / ".workbuddy" / "goalkit-current.json"
-    p.parent.mkdir(parents=True)
+    p = tmp_path / "goalkit-current.json"          # lc.HOME 就是 ~/.workbuddy 这一层
     p.write_text(json.dumps({"cwd": str(proj), "ts": time.time()}), encoding="utf-8")
-    assert gk_inject.pointer() == str(proj)
+    assert gk_inject.pointer_state() == (str(proj), False)
     assert gk_inject.resolve_dir({"title": "whatever", "project": ""}, []) == (str(proj), "current")
+    # 指针过期：不信任侧栏，直接隐藏
+    p.write_text(json.dumps({"cwd": str(proj), "ts": time.time() - 99999}), encoding="utf-8")
+    assert gk_inject.resolve_dir({"title": "whatever", "project": "x"}, []) == (None, "stale")
+
+
+# ---------- 生命周期：pid 复用防护 ----------
+
+def test_lifecycle_rejects_stale_or_legacy_pid(tmp_path, monkeypatch):
+    import gk_lifecycle as lc
+    monkeypatch.setattr(lc, "HOME", str(tmp_path))
+    # 旧格式（纯数字）无法校验：清文件、不杀进程（这里拿自己的 pid 冒充，杀了测试就挂了）
+    lc.pid_path("x")
+    path = lc.pid_path("x")
+    open(path, "w", encoding="utf-8").write(str(os.getpid()))
+    assert lc.read_pid("x") is None
+    assert not os.path.exists(path)
+    # 创建时间对不上：同样拒绝
+    import json as _json
+    open(path, "w", encoding="utf-8").write(_json.dumps({"pid": os.getpid(), "ct": 1}))
+    assert lc.read_pid("x") is None
+    assert not os.path.exists(path)
+
+
+def test_lifecycle_stop_kills_matching_child(tmp_path, monkeypatch):
+    if os.name != "nt":
+        return
+    import subprocess
+    import json as _json
+    import gk_lifecycle as lc
+    monkeypatch.setattr(lc, "HOME", str(tmp_path))
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        ct = lc._creation_time(p.pid)
+        assert ct is not None
+        open(lc.pid_path("t"), "w", encoding="utf-8").write(_json.dumps({"pid": p.pid, "ct": ct}))
+        assert lc.read_pid("t") == p.pid
+        assert lc.stop("t") is True
+        p.wait(timeout=10)
+        assert p.poll() is not None
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_config_cache_sees_external_change(tmp_path, monkeypatch):
+    import gk_config
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    gk_config._CACHE.update({"key": None, "cfg": None})
+    gk_config.save_config({"roots": ["D:/a"]})
+    assert gk_config.load_config()["roots"] == ["D:/a"]
+    cfg = gk_config.load_config()
+    cfg["roots"].append("mutated")          # 返回的是深拷贝
+    assert gk_config.load_config()["roots"] == ["D:/a"]
+    os.remove(gk_config.config_path())
+    assert gk_config.load_config()["roots"] == []
+
+
+def test_version_single_source():
+    import json as _json
+    import re
+    import gk_version
+    pyproject = open("pyproject.toml", encoding="utf-8").read()
+    assert 'version = "%s"' % gk_version.__version__ in pyproject
+    plugin = _json.load(open("plugin/.codebuddy-plugin/plugin.json", encoding="utf-8"))
+    assert plugin["version"] == gk_version.__version__
+
+
+def test_inject_js_is_escaped_and_valid():
+    js = open("hooks/inject.js", encoding="utf-8").read()
+    assert "const esc = " in js and "esc(it.t)" in js and "esc(data.title)" in js
+    assert "GKS_V" in js, "脚本要带版本号，升级时才能替换页面里的旧实例"
+    assert "' + it.t + '" not in js
+    node = shutil.which("node")
+    if node:
+        r = subprocess.run([node, "--check", "hooks/inject.js"], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr

@@ -19,6 +19,13 @@ PAYLOAD = [
     ("hooks/gk_view.py", "hooks/gk_view.py"),
     ("hooks/gk_supervisor.py", "hooks/gk_supervisor.py"),
     ("hooks/gk_sessions.py", "hooks/gk_sessions.py"),
+    ("hooks/gk_consts.py", "hooks/gk_consts.py"),
+    ("hooks/gk_lifecycle.py", "hooks/gk_lifecycle.py"),
+    ("hooks/gk_log.py", "hooks/gk_log.py"),
+    ("hooks/gk_config.py", "hooks/gk_config.py"),
+    ("hooks/gk_taskbar.py", "hooks/gk_taskbar.py"),
+    ("hooks/gk_version.py", "hooks/gk_version.py"),
+    ("hooks/inject.js", "hooks/inject.js"),
     ("bin/goalkit", "bin/goalkit"),
     ("bin/goalkit.cmd", "bin/goalkit.cmd"),
 ]

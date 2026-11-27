@@ -20,6 +20,13 @@ EXCLUDE_NAMES = {"goal-kit.zip", ".DS_Store"}
 
 
 def version():
+    """版本唯一来源：hooks/gk_version.py；缺失时退回 pyproject。"""
+    try:
+        sys.path.insert(0, os.path.join(HERE, "hooks"))
+        from gk_version import __version__
+        return __version__
+    except Exception:
+        pass
     try:
         with open(os.path.join(HERE, "pyproject.toml"), encoding="utf-8") as f:
             m = re.search(r'^version\s*=\s*"([^"]+)"', f.read(), re.M)

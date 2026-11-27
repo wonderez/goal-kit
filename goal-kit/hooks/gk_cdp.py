@@ -14,6 +14,9 @@ import socket
 import struct
 import urllib.request
 
+import gk_consts
+from gk_log import swallow
+
 
 class CDPError(RuntimeError):
     pass
@@ -25,11 +28,11 @@ def _http_json(port, path, timeout=5):
         return json.loads(r.read().decode("utf-8"))
 
 
-def targets(port=9222):
+def targets(port=gk_consts.CDP_PORT):
     return _http_json(port, "/json/list")
 
 
-def pages(port=9222):
+def pages(port=gk_consts.CDP_PORT):
     """所有可注入的 WorkBuddy 页面（多窗口各一条）；跳过设置工具窗与 devtools。"""
     out = [t for t in targets(port) if t.get("type") == "page"]
     out = [t for t in out if "WorkBuddy" in (t.get("title") or "")]
@@ -37,7 +40,7 @@ def pages(port=9222):
     return out
 
 
-def pick_page(port=9222):
+def pick_page(port=gk_consts.CDP_PORT):
     ps = pages(port)
     if not ps:
         raise CDPError("没有可注入的页面")
@@ -122,16 +125,16 @@ class _WS:
     def close(self):
         try:
             self._frame(0x8, b"")
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_cdp:128", _e)
         try:
             self.sock.close()
-        except Exception:
-            pass
+        except Exception as _e:
+            swallow("gk_cdp:132", _e)
 
 
 class CDP:
-    def __init__(self, port=9222, timeout=8, target=None):
+    def __init__(self, port=gk_consts.CDP_PORT, timeout=8, target=None):
         self.port = port
         self.page = target or pick_page(port)
         self.ws = _WS(self.page.get("webSocketDebuggerUrl"), timeout=timeout)

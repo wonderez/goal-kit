@@ -1,49 +1,81 @@
 # -*- coding: utf-8 -*-
-"""守护进程：让面板与注入器掉线后自动回来。
+"""守护进程：让注入器掉线后自动回来。
 
   goalkit supervise --install     # 写开机自启（单个入口）并立即拉起
   goalkit supervise --uninstall   # 停掉守护及子进程、删自启
   goalkit supervise --status      # 看状态
   goalkit supervise               # 前台跑
 
-为什么需要：这两个是 pythonw 无窗口进程，被杀/崩溃时没有任何提示；
-守护进程是唯一能记录退出码并立即重启的地方。
+单实例：文件锁（进程退出自动释放）。
+子进程 stdout/stderr 写到 ~/.workbuddy/goalkit-<name>.err，按大小轮转。
 """
 
 import argparse
 import os
-import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from gk_panel import _pythonw, log_error, startup_dir
+import gk_consts
+import gk_lifecycle as lc
+from gk_log import log_error, swallow
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _script():
+    """自启应指向已安装副本（纯 ASCII 路径），仓库路径含中文时 .cmd 会写坏。"""
+    deployed = os.path.join(lc.HOME, "hooks", "gk_supervisor.py")
+    return deployed if os.path.isfile(deployed) else os.path.join(HERE, "gk_supervisor.py")
 TARGETS = [
     ("inject", "gk_inject.py", ["--daemon"]),
 ]
-PID = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-supervisor.pid")
-
-
-def _cmd_path():
-    return os.path.join(startup_dir(), "goalkit-supervisor.cmd")
+_LOCK = {"f": None}
+_ERR = {}
 
 
 def _child(name):
     for n, script, args in TARGETS:
         if n == name:
-            return [_pythonw(), os.path.join(HERE, script)] + args
+            return [os.path.join(HERE, script)] + args
     raise KeyError(name)
 
 
-def run():
+def _err_path(name):
+    return os.path.join(lc.HOME, "goalkit-%s.err" % name)
+
+
+def _err_handle(name):
+    """复用句柄；超过阈值就轮转一次。"""
+    path = _err_path(name)
     try:
-        with open(PID, "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-    except Exception:
+        if os.path.isfile(path) and os.path.getsize(path) > gk_consts.ERR_MAX_BYTES:
+            os.replace(path, path + ".1")
+    except OSError:
         pass
+    f = _ERR.get(name)
+    if f is None or f.closed:
+        f = open(path, "a", encoding="utf-8")
+        _ERR[name] = f
+    return f
+
+
+def _lock():
+    if os.name != "nt":
+        return True
+    try:
+        import msvcrt
+        f = open(lc.pid_path("supervisor") + ".lock", "a+")
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        _LOCK["f"] = f
+        return True
+    except Exception:
+        return False
+
+
+def run():
+    lc.write_pid("supervisor", "gk_supervisor.py")
     log_error("supervisor: start pid=%d" % os.getpid())
     procs = {}
     last_start = {}
@@ -59,80 +91,59 @@ def run():
                     if time.time() - last_start.get(name, 0) < 5:
                         time.sleep(8)          # 连续秒退就慢一点
                 try:
-                    err = open(os.path.join(os.path.expanduser("~"), ".workbuddy",
-                                            "goalkit-%s.err" % name), "a", encoding="utf-8")
-                    procs[name] = subprocess.Popen(_child(name), creationflags=flags,
-                                                   stdout=err, stderr=err)
+                    err = _err_handle(name)
+                    procs[name] = _spawn(_child(name), err)
                     last_start[name] = time.time()
                     log_error("supervisor: %s -> pid=%d" % (name, procs[name].pid))
                 except Exception as exc:
-                    log_error("supervisor: 启动 %s 失败：%s" % (name, exc))
+                    swallow("supervisor.spawn", exc)
             time.sleep(5)
     except KeyboardInterrupt:
         pass
     finally:
-        for name, p in procs.items():
+        for p in procs.values():
             if p.poll() is None:
                 try:
                     p.terminate()
-                except Exception:
-                    pass
+                except Exception as _e:
+                    swallow("gk_supervisor:103", _e)
         try:
-            os.remove(PID)
+            os.remove(lc.pid_path("supervisor"))
         except OSError:
             pass
         log_error("supervisor: stop")
 
 
+def _spawn(args, err):
+    import subprocess
+    return subprocess.Popen([lc.pythonw()] + args, creationflags=0x08000000,
+                            stdout=err, stderr=err, close_fds=True)
+
+
 def status():
-    try:
-        pid = int(open(PID, encoding="utf-8").read().strip())
-    except Exception:
-        print("守护     ：未运行")
-        return
-    alive = False
-    try:
-        import ctypes
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-        if h:
-            ctypes.windll.kernel32.CloseHandle(h)
-            alive = True
-    except Exception:
-        pass
-    print("守护     ：%s（pid %d）" % ("运行中" if alive else "已退出", pid))
+    pid = lc.read_pid("supervisor")
+    print("守护     ：%s" % ("运行中（pid %d）" % pid if pid else "未运行"))
 
 
 def install():
-    pythonw = _pythonw()
-    script = os.path.join(HERE, "gk_supervisor.py")
-    os.makedirs(startup_dir(), exist_ok=True)
-    with open(_cmd_path(), "w", encoding="ascii", newline="\r\n") as f:
-        f.write('@echo off\r\nstart "" "%s" "%s"\r\n' % (pythonw, script))
-    # 旧的分散自启交给守护，删掉避免双开
-    for old in ("goalkit-panel.cmd", "goalkit-inject.cmd"):
-        try:
-            os.remove(os.path.join(startup_dir(), old))
-        except OSError:
-            pass
-    subprocess.Popen([pythonw, script], creationflags=0x08000000,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("已安装守护自启：%s" % _cmd_path())
+    if lc.read_pid("supervisor") is None:
+        lc.write_startup("supervisor", lc.pythonw(), _script())
+        lc.spawn(_script())
+        print("已安装守护自启：%s" % os.path.join(lc.startup_dir(), "goalkit-supervisor.cmd"))
+    else:
+        print("守护已在运行（pid %d），不重复拉起" % lc.read_pid("supervisor"))
+    for old in ("panel", "inject"):
+        lc.remove_startup(old)
     print("已接管注入器（旧自启项已移除；底部窄条不再默认启动）")
     return 0
 
 
 def uninstall():
-    try:
-        pid = int(open(PID, encoding="utf-8").read().strip())
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-        print("已结束守护 %d 及其子进程" % pid)
-    except Exception:
-        print("守护未在运行")
-    try:
-        os.remove(_cmd_path())
-        print("已删除自启")
-    except OSError:
-        pass
+    killed = lc.stop("supervisor", tree=True)
+    print("已结束守护及其子进程" if killed else "守护未在运行")
+    for old in ("supervisor", "inject", "panel"):
+        lc.remove_startup(old)
+    print("已删除自启")
     return 0
 
 
@@ -147,7 +158,11 @@ def main(argv=None):
     if args.uninstall:
         return uninstall()
     if args.status:
-        return status() or 0
+        status()
+        return 0
+    if not _lock():
+        print("已有一个守护在跑")
+        return 0
     run()
     return 0
 

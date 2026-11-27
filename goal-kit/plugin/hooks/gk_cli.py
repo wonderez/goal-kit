@@ -227,60 +227,32 @@ def sync_cmd(rest):
     return 0
 
 
-def _alive(pid):
-    if not pid:
-        return False
-    try:
-        import ctypes
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
-        if h:
-            ctypes.windll.kernel32.CloseHandle(h)
-            return True
-    except Exception:
-        pass
-    return False
-
-
-def _pid(name):
-    try:
-        return int(open(os.path.expanduser("~/.workbuddy/" + name), encoding="utf-8").read().strip())
-    except Exception:
-        return 0
-
-
 def surfaces():
-    """doctor 尾部的展示面体检：守护、自启、子进程、CDP。"""
+    """doctor 尾部的展示面体检：守护、自启、子进程、CDP、目录解析。"""
     sys.path.insert(0, HERE)
-    from gk_panel import load_config, startup_dir
+    import gk_consts
+    import gk_lifecycle as lc
+    from gk_config import load_config
     cfg = load_config()
     print("\n面板 / 注入器")
-    sup = os.path.join(startup_dir(), "goalkit-supervisor.cmd")
-    sup_pid = None
-    try:
-        sup_pid = int(open(os.path.expanduser("~/.workbuddy/goalkit-supervisor.pid"), encoding="utf-8").read().strip())
-    except Exception:
-        pass
-    print("  守护    ：自启=%s 进程=%s" % ("有" if os.path.isfile(sup) else "无",
-                                         str(sup_pid) if _alive(sup_pid) else "未运行"))
-    print("  面板    ：%s" % ("运行中" if _alive(_pid("goalkit-panel.pid")) else "未启用（可选）"))
-    for name, pidfile in (("注入器", "goalkit-inject.pid"),):
-        pid = None
-        try:
-            pid = int(open(os.path.expanduser("~/.workbuddy/" + pidfile), encoding="utf-8").read().strip())
-        except Exception:
-            pass
-        print("  %-6s：进程=%s" % (name, str(pid) if _alive(pid) else "未运行"))
+    sup = lc.read_pid("supervisor")
+    print("  守护    ：自启=%s 进程=%s" % ("有" if lc.startup_exists("supervisor") else "无",
+                                         str(sup) if sup else "未运行"))
+    print("  面板    ：%s" % ("运行中" if lc.read_pid("panel") else "未启用（可选）"))
+    pid = lc.read_pid("inject")
+    print("  注入器  ：进程=%s" % (str(pid) if pid else "未运行"))
     print("  监视目录：%s" % ("、".join(cfg["roots"]) or "（空）"))
+    port = gk_consts.CDP_PORT
     try:
         import json as _json
         import urllib.request
-        with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=2) as r:
+        with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % port, timeout=2) as r:
             n = len([x for x in _json.loads(r.read()) if x.get("type") == "page"])
         print("  CDP     ：可达（%d 个页面）" % n)
         try:
             from gk_cdp import CDP
             from gk_inject import context, resolve_dir
-            c = CDP(9222)
+            c = CDP(port)
             ctx = context(c)
             c.close()
             cwd, src = resolve_dir(ctx, cfg["roots"])
