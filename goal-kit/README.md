@@ -4,11 +4,31 @@
 
 纯 Python 标准库，零依赖。当前版本 1.15.0。
 
+## 快速开始（5 分钟）
+
+前置：钩子已装（`python install.py --scope user`），面板已装（`goalkit panel --install --watch <父目录>`）。
+
+1. **开目标**（任意项目目录）
+   ```
+   /goal 把 12 个页面的表单抽成统一组件，全部通过类型检查
+   ```
+   先出草案；回「开始」后建 `GOAL.md`、建任务镜像、开跑。加 `--now` 跳过确认。
+2. **看进度**（自动刷新，不用管）
+   - 屏幕底部窄条：`◐ 目标 · 7/50 · 3 项待办`（左键展开清单 / 右键设置 / 可拖动 / `Esc` 关闭）
+   - WorkBuddy 任务栏图标上的进度条
+   - 任务面板里的 ☐/☑ 列表（要展开才看得到）
+   - 每轮聊天里的一行 `◐ … · 7/50 · 3 项待办`
+3. **收口**：验收项全勾 + 证据对得上 → 钩子写 `status: done`，窄条自动消失。想看总结：`/goal status`。
+4. **中途调整**：`/goal pause` / `resume` / `tasks` / `add <一条验收项>` / `clear`。
+
+面板没出现？先 `goalkit panel --auto --once` 看它扫到了什么。
+
 ## 文档地图
 
 | 想知道 | 看 |
 | --- | --- |
-| 怎么装、怎么用 | 安装 / 命令入口 |
+| 怎么装、怎么用 | 快速开始 / 安装 / 命令入口 |
+| 目标进度显示在哪 | 目标追踪 UI（任务镜像）/ 目标追踪面板（窄条 + 任务栏） |
 | 会不会误触发 | 用户级安装：会不会误触发 |
 | 中断、重开、做完了没落盘 | 中断了会怎样 |
 | 账本每段写什么 | 账本结构 |
@@ -17,6 +37,17 @@
 | 和 Claude Code、Codex、Pi、Hermes 比 | 外部怎么做的，我们借了什么 |
 | 为什么 v1.10.0 这么改 / 回放数据 | `docs/IMPROVEMENT-PLAN-2026-11-26.md` |
 | 它有哪些坑 | 已知限制 |
+
+版本索引（细节都在对应章节）：
+
+| 版本 | 主要变化 |
+| --- | --- |
+| v1.15 | 面板可视化配置（`--config` / 右键）+ 配置热加载 |
+| v1.14 | 面板 `--auto` 自动出现、`--install` 开机自启、单实例 |
+| v1.13 | 底部窄条 + 任务栏进度 + `panel --json` |
+| v1.12 | 任务镜像、胶囊 `systemMessage`、`/goal tasks` |
+| v1.11 | 模块拆分、pytest/CI、git、可复现打包 |
+| v1.10 | 基线轮、账本游标、单段化、`strict_close` |
 
 ## 组成
 
@@ -35,9 +66,9 @@
 | `hooks/gk_panel.py` | `goalkit panel`：底部窄条 + 任务栏进度（只读） |
 | `bin/goalkit` · `bin/goalkit.cmd` | 加进 PATH 就能直接 `goalkit status` |
 | `templates/GOAL.md` | 账本模板 |
-| `install.py` | 安装 / 卸载 / dry-run（8 个文件） |
+| `install.py` | 安装 / 卸载 / dry-run（13 个文件） |
 | `tests/selftest.py` | 场景自测，不需要 WorkBuddy 就能验 |
-| `tests/test_pytest.py` · `tests/test_units.py` | pytest 入口与纯函数单测（86 项） |
+| `tests/test_pytest.py` · `tests/test_units.py` | pytest 入口与纯函数单测（94 项） |
 | `build.py` | 打 zip（排除缓存/状态，版本取 pyproject） |
 | `plugin/` | 插件形态，见其 README |
 
@@ -49,7 +80,7 @@
 | settings | `.workbuddy/settings.json` | `~/.workbuddy/settings.json` |
 | `/goal` 命令 | `.workbuddy/commands/goal.md` | `~/.workbuddy/commands/goal.md` |
 | 技能 | `.workbuddy/skills/goal/SKILL.md` | `~/.workbuddy/skills/goal/SKILL.md` |
-| 钩子 | `.workbuddy/hooks/*.py`（3 个） | `~/.workbuddy/hooks/*.py`（3 个） |
+| 钩子 | `.workbuddy/hooks/*.py`（9 个） | `~/.workbuddy/hooks/*.py`（9 个） |
 | 生效范围 | 该目录及其子目录 | 所有项目 |
 
 > 项目里的 `.workbuddy/` 同时也是记忆目录（`.workbuddy/memory`），所以配置根和它同处一处，不会多出一个目录。
@@ -146,6 +177,8 @@ python3 install.py --scope user                             # 装给所有项目
 装完先体检，再干活：
 
 ```bash
+goalkit panel --install --watch <你的项目父目录>   # 可选：装目标面板（底部窄条 + 任务栏进度）
+goalkit panel --config                            # 之后随时可视化改配置
 python3 hooks/goal_gate.py --doctor
 /goal 把这 12 个页面的表单抽成统一组件，全部通过类型检查
 ```
@@ -215,11 +248,11 @@ Agent 被迫继续；用户界面同时看到一行进度
 
 - 任务是**镜子**：账本仍是唯一判定依据，任务与账本冲突时改任务，不改账本。
 - 验收项 ≤12 条一条建一个任务；>12 条按批建（每 10 条一组），避免面板爆炸。
-- 宿主没有任务工具时自动跳过，推进不受影响；`## 任务映射` 没建全时，拦截理由会提醒 `/goal tasks`（`task_mirror: false` 可关）。
+- 宿主没有任务工具时**先试一次** `TaskCreate`，真报错才跳过；`## 任务映射` 没建全时，拦截理由会提醒 `/goal tasks`（`task_mirror: false` 可关）。
 - 已有账本补建：`/goal tasks`（幂等，只补缺的）。
 - 方案对比与可交互原型：仓库根目录 `goal-ui-proposal.html`。
 
-## 目标追踪面板：底部窄条 + 任务栏进度（v1.13.0）
+## 目标追踪面板：底部窄条 + 任务栏进度（v1.13–1.15）
 
 任务面板在消息流里会被滚走，所以补两个"常驻但零遮挡"的显示面：
 
@@ -244,6 +277,15 @@ goalkit panel --config        # 可视化设置窗（目录/任务栏/自动隐�
 | --- | --- | --- |
 | 底部窄条 | 屏幕底部一行 `◐ 目标 · 7/50 · 3 项待办`，点开看清单，可拖动 | 无边框、置顶；`--auto` 有 active 目标才出现，收口后自动隐藏 |
 | 任务栏进度 | WorkBuddy 图标上的进度条 + 悬停提示 | Windows 专用；多目标显示"最近驱动"的那个，数量写进提示 |
+
+窄条上的操作：
+
+| 动作 | 结果 |
+| --- | --- |
+| 左键单击 | 展开前 8 个目标/条目；再点收起 |
+| 右键单击 | 打开可视化设置窗（同 `goalkit panel --config`） |
+| 按住拖动 | 移动位置（本次运行有效） |
+| `Esc` | 关闭面板进程；重新拉起用 `goalkit panel --auto`（或重登录） |
 
 规则与边界：
 
@@ -411,7 +453,7 @@ goalkit doctor          # 体检：注册 / 解释器 / 触发记录
 goalkit doctor live     # 体检 + 实时对账
 goalkit sync            # 源文件 → 安装位置（改完源文件后跑一下）
 goalkit archive         # 多段账本合并成单段（改前备份）
-goalkit panel           # 底部窄条 + 任务栏进度（--dock / --taskbar）
+goalkit panel           # 底部窄条 + 任务栏（--auto / --config / --install / --once）
 goalkit install --scope user   # 透传给 install.py
 ```
 
@@ -595,7 +637,7 @@ FAIL  node src/check-size.js                               231ms  rc=7
 ## 已知限制
 
 - Hooks 是 **Beta**；升级后重跑 `tests/selftest.py`。
-- 桌面壳是否把 Stop 事件透传给 CLI 仍未实测（判据：`--doctor` 的触发记录）。
+- 桌面端确实会把 Stop 透传给 CLI（5 个真实项目、13 会话已验证）；换宿主版本仍建议先跑 `--doctor` 看触发记录。
 - Windows 钩子命令走 **Git Bash**，不支持 cmd/PowerShell。
 - transcript 结构未固定：已在真实会话（751 行 / 247 次工具调用）上验证 `function_call` / `function_call_result` / `providerData.toolResult.rawResponse.is_error` 三类结构，解析 219 个动作；其他宿主版本未验证。
 - 中文项目 slug 可能被宿主写成 mojibake（如 `d-浣滃搧-hyper`），`resolve_transcript` 会自动还原为 `d-作品-hyper` 并按 session_id 兜底查找。
@@ -605,6 +647,10 @@ FAIL  node src/check-size.js                               231ms  rc=7
 - 多段账本（v1.9.x 时期写出来的）会一直被拦，必须先合并成一个 `## 验收项` 段。
 - `strict_close` 只对 v1.10.0 之后新建的账本默认开启；老账本仍是手改 done 即放行（`--doctor` 会标"未核实"）。
 - 多目标只驱动队首，暂不支持并行推进。
+- 面板：任务栏每个窗口只有一个进度值，同窗口多目标只显示"驱动中"那个（其余 `+N`）；不要指望合并进度。
+- 面板：`Esc` 会结束进程，本次登录内不再自动出现；`--uninstall` 只删自启与配置，不杀正在跑的进程。
+- 面板：设置窗目前只改目录/任务栏/前台限制/间隔，**宽度与位置**还没有做进配置。
+- 面板：常驻约 60 MB 内存，3 秒轮询；只读本地文件，不联网。
 - **信任边界**：`verify` / 验收命令仍是账本里的任意 shell，只在自己的仓库里开用户级安装。
 - 插件形态的 `${CODEBUDDY_PLUGIN_ROOT}` 未实测。
 
@@ -612,9 +658,10 @@ FAIL  node src/check-size.js                               231ms  rc=7
 
 | # | 方向 | 现状 |
 | --- | --- | --- |
-| 1 | 任务自动创建（现在是"统计覆盖率"，不是"替你建任务"） | 需任务工具接口 |
+| 1 | 任务与账本漂移检测（面板显示 completed，账本还没勾） | 只有 `## 任务映射` 覆盖率，钩子读不到任务状态 |
 | 2 | 多目标并行推进（现在是排队） | 需要独立轮次预算 |
 | 3 | 锁的公平性（抢不到锁时直接放行） | 极端并发下可能漏计一轮 |
+| 4 | 面板宽度/位置/主题进配置 | 目前只在代码里 |
 
 ## 卸载
 
@@ -628,7 +675,7 @@ FAIL  node src/check-size.js                               231ms  rc=7
 
 **会删干净的东西**
 
-- 8 个文件（commands / skills / hooks ×4 / bin ×2）
+- 13 个文件（commands / skills / hooks ×9 / bin ×2）
 - `settings.json` 里的 Stop 条目；空的 `hooks.Stop` 与 `hooks` 对象一并清掉
 - 安装时创建、现在已经空的目录（`bin` `hooks` `commands` `skills/goal` `skills`）与 `hooks/__pycache__`
 - `~/.bashrc` 里 `# >>> goalkit >>>` 到 `# <<< goalkit <<<` 那段（重开终端生效）
