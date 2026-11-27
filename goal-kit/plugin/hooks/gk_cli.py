@@ -23,6 +23,7 @@ PAYLOAD = [
     ("hooks/gk_ops.py", "hooks/gk_ops.py"),
     ("hooks/gk_report.py", "hooks/gk_report.py"),
     ("hooks/gk_archive.py", "hooks/gk_archive.py"),
+    ("hooks/gk_panel.py", "hooks/gk_panel.py"),
     ("hooks/gk_ledger.py", "hooks/gk_ledger.py"),
     ("hooks/gk_state.py", "hooks/gk_state.py"),
     ("hooks/gk_cli.py", "hooks/gk_cli.py"),
@@ -42,6 +43,7 @@ USAGE = """goalkit <command>
   uninstall   卸载钩子与文件
   sync        源文件 → 安装位置（按哈希只拷贝有变化的）
   archive     合并多段「## 验收项」，历史压成归档行（改前自动备份）
+  panel       目标追踪：底部置顶窄条 + 任务栏进度（--dock / --taskbar / --once）
   path        打印 bin 目录；`path --install` 写进 ~/.bashrc，`--uninstall` 撤销
   help        这份说明
 
@@ -250,6 +252,11 @@ def main():
 
     if cmd == "sync":
         return sync_cmd(rest)
+
+    if cmd == "panel":
+        sys.path.insert(0, HERE)
+        from gk_panel import main as panel_main
+        return panel_main(rest)
 
     if cmd == "archive":
         sys.path.insert(0, HERE)

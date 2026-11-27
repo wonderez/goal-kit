@@ -1644,6 +1644,28 @@ def case_doctor_state_files():
         shutil.rmtree(home, ignore_errors=True)
 
 
+def case_panel_once():
+    """goalkit panel --once/--json：窄条文案与机读快照。"""
+    d = tempfile.mkdtemp(prefix="goal-pn-")
+    try:
+        make_goal(d)
+        cli = os.path.join(KIT, "hooks", "gk_cli.py")
+        r = subprocess.run([PY, cli, "panel", "--once"], capture_output=True, text=True,
+                           cwd=d, encoding="utf-8")
+        check("panel：输出窄条文案", "◐" in r.stdout and "3 项待办" in r.stdout, r.stdout[:120])
+        check("panel：列出账本", "active" in r.stdout, r.stdout[:200])
+
+        r2 = subprocess.run([PY, cli, "panel", "--json"], capture_output=True, text=True,
+                            cwd=d, encoding="utf-8")
+        snap = json.loads(r2.stdout)
+        check("panel：JSON 带 goals/driver", len(snap["goals"]) == 1 and snap["driver"], r2.stdout[:120])
+        check("panel：JSON 字段完整",
+              {"opened", "checked", "total", "used", "max_rounds", "next"} <= set(snap["goals"][0]),
+              snap["goals"][0])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def case_archive_merge():
     """goalkit archive：多段合并成单段，条目与勾选不丢，旧段进归档。"""
     sys.path.insert(0, os.path.join(KIT, "hooks"))
@@ -1749,6 +1771,7 @@ if __name__ == "__main__":
     case_close_verify()
     case_allow_log()
     case_doctor_state_files()
+    case_panel_once()
     case_archive_merge()
     case_task_hint()
     case_sysmsg_title()

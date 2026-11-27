@@ -105,3 +105,56 @@ def test_version_consistent():
     readme = re.search(r"当前版本 ([0-9.]+)",
                        open(os.path.join(root, "README.md"), encoding="utf-8").read()).group(1)
     assert py == plugin == readme, (py, plugin, readme)
+
+
+# ---------- panel（B/C 的数据层） ----------
+
+def _write_goal(folder, status="active", items=("- [ ] 页面 A", "- [x] 页面 B"), goal="把页面抽成组件"):
+    os.makedirs(folder, exist_ok=True)
+    text = (
+        "---\ngoal: %s\nstatus: %s\nmax_rounds: 20\nused: 3\n---\n\n"
+        "## 验收项\n\n%s\n\n## 下一步\n\n- 继续页面 C\n" % (goal, status, "\n".join(items))
+    )
+    path = os.path.join(folder, "GOAL.md")
+    open(path, "w", encoding="utf-8", newline="\n").write(text)
+    return path
+
+
+def test_panel_collect(tmp_path):
+    import gk_panel
+    p = _write_goal(str(tmp_path))
+    snap = gk_panel.collect([str(tmp_path)])
+    g = snap["goals"][0]
+    assert g["path"] == os.path.abspath(p)
+    assert (g["opened"], g["checked"], g["total"]) == (1, 1, 2)
+    assert g["next"] == "继续页面 C"
+    assert snap["driver"] == os.path.abspath(p)
+    head, extra = gk_panel.strip_text(snap)
+    assert head.startswith("◐ ") and "3/20" in head and "1 项待办" in head
+    assert extra == ""
+
+
+def test_panel_multi_goal(tmp_path):
+    import gk_panel
+    a = _write_goal(str(tmp_path / "a"), goal="目标 A")
+    b = _write_goal(str(tmp_path / "b"), goal="目标 B")
+    done = _write_goal(str(tmp_path / "c"), status="done", goal="目标 C")
+    snap = gk_panel.collect([str(tmp_path / "a"), str(tmp_path / "b"), str(tmp_path / "c")])
+    assert len(snap["goals"]) == 3
+    assert snap["active"] == 2
+    assert snap["driver"] in (os.path.abspath(a), os.path.abspath(b))
+    head, extra = gk_panel.strip_text(snap)
+    assert extra == "+1"
+
+
+def test_panel_done_and_pending(tmp_path):
+    import gk_panel
+    _write_goal(str(tmp_path / "d"), status="done", goal="已完目标")
+    snap = gk_panel.collect([str(tmp_path / "d")])
+    head, _ = gk_panel.strip_text(snap)
+    assert head.startswith("✓ 已收口")
+
+    _write_goal(str(tmp_path / "e"), items=("- [x] 只此一条",), goal="待收口目标")
+    snap = gk_panel.collect([str(tmp_path / "e")])
+    head, _ = gk_panel.strip_text(snap)
+    assert head.startswith("◑ 待收口")

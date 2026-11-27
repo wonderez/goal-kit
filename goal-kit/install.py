@@ -33,6 +33,7 @@ PAYLOAD = [
     ("hooks/gk_ops.py", "hooks/gk_ops.py"),
     ("hooks/gk_report.py", "hooks/gk_report.py"),
     ("hooks/gk_archive.py", "hooks/gk_archive.py"),
+    ("hooks/gk_panel.py", "hooks/gk_panel.py"),
     ("hooks/gk_ledger.py", "hooks/gk_ledger.py"),
     ("hooks/gk_state.py", "hooks/gk_state.py"),
     ("hooks/gk_cli.py", "hooks/gk_cli.py"),

@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.12.1。
+纯 Python 标准库，零依赖。当前版本 1.13.0。
 
 ## 文档地图
 
@@ -32,6 +32,7 @@
 | `hooks/gk_state.py` | 状态与 transcript：锁、读写、增量解析、动作归类 |
 | `hooks/gk_cli.py` | `goalkit` 子命令入口（只做参数翻译） |
 | `hooks/gk_archive.py` | `goalkit archive`：多段账本合并成单段 |
+| `hooks/gk_panel.py` | `goalkit panel`：底部窄条 + 任务栏进度（只读） |
 | `bin/goalkit` · `bin/goalkit.cmd` | 加进 PATH 就能直接 `goalkit status` |
 | `templates/GOAL.md` | 账本模板 |
 | `install.py` | 安装 / 卸载 / dry-run（8 个文件） |
@@ -218,6 +219,32 @@ Agent 被迫继续；用户界面同时看到一行进度
 - 已有账本补建：`/goal tasks`（幂等，只补缺的）。
 - 方案对比与可交互原型：仓库根目录 `goal-ui-proposal.html`。
 
+## 目标追踪面板：底部窄条 + 任务栏进度（v1.13.0）
+
+任务面板在消息流里会被滚走，所以补两个"常驻但零遮挡"的显示面：
+
+```bash
+goalkit panel              # 窄条 + 任务栏（默认）
+goalkit panel --dock       # 只要底部窄条
+goalkit panel --taskbar    # 只更新任务栏进度（无窗口）
+goalkit panel --once       # 打印一次，立刻退出
+goalkit panel --json       # 机读快照（其它渲染器复用）
+goalkit panel --watch D:/作品/mind --watch D:/作品/Horror   # 多项目
+```
+
+| 面 | 表现 | 说明 |
+| --- | --- | --- |
+| 底部窄条 | 屏幕底部一行 `◐ 目标 · 7/50 · 3 项待办`，点开看清单，可拖动 | 无边框、置顶；默认常驻，`--autohide` 仅在 WorkBuddy 前台显示 |
+| 任务栏进度 | WorkBuddy 图标上的进度条 + 悬停提示 | Windows 专用；多目标显示"最近驱动"的那个，数量写进提示 |
+
+规则与边界：
+
+- **只读**：只读 `GOAL.md` 与 `.goal-state/`，不写账本、不参与 Stop 判定；关掉面板不影响钩子。
+- **多目标**：`GOALS/` 本身串行，面板按 `last_round_at` 选"驱动中"的那个，其余用 `+N` 标出；不做合并进度（3/5 与 12/37 不可比）。
+- **任务栏只认窗口**：`ITaskbarList3/4` 每个窗口一个进度值，多窗口各自显示自己的目标。
+- Windows 上优先用 `ITaskbarList4`（继承 v3）；部分系统 v3 的 IID 会 `E_NOINTERFACE`，代码自动回退。
+- 非 Windows：窄条可用，任务栏自动跳过。
+
 ## 十条护栏
 
 | # | 护栏 | 触发 |
@@ -373,6 +400,7 @@ goalkit doctor          # 体检：注册 / 解释器 / 触发记录
 goalkit doctor live     # 体检 + 实时对账
 goalkit sync            # 源文件 → 安装位置（改完源文件后跑一下）
 goalkit archive         # 多段账本合并成单段（改前备份）
+goalkit panel           # 底部窄条 + 任务栏进度（--dock / --taskbar）
 goalkit install --scope user   # 透传给 install.py
 ```
 
