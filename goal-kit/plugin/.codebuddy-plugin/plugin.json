@@ -1,6 +1,6 @@
 {
   "name": "goal",
-  "version": "1.18.0",
+  "version": "1.18.1",
   "description": "目标驱动长跑：GOAL.md 未收口时不允许结束；v1.10 起基线轮不计进展、账本单段化、done 由钩子认定",
   "author": "goal-kit"
 }

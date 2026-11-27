@@ -17,6 +17,7 @@ PAYLOAD = [
     ("hooks/gk_inject.py", "hooks/gk_inject.py"),
     ("hooks/gk_cdp.py", "hooks/gk_cdp.py"),
     ("hooks/gk_view.py", "hooks/gk_view.py"),
+    ("hooks/gk_supervisor.py", "hooks/gk_supervisor.py"),
     ("bin/goalkit", "bin/goalkit"),
     ("bin/goalkit.cmd", "bin/goalkit.cmd"),
 ]

@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.18.0。
+纯 Python 标准库，零依赖。当前版本 1.18.1。
 
 ## 快速开始（5 分钟）
 
@@ -43,6 +43,7 @@
 | 版本 | 主要变化 |
 | --- | --- |
 | v1.18 | 统一视图模型、配置 v2、setup/teardown、多窗口注入、doctor 覆盖展示面 |
+| v1.18.1 | 守护进程：面板/注入器掉线自动重启，记录退出码 |
 | v1.17 | `goalkit inject`：把进度注入输入框工具栏（CDP） |
 | v1.16 | 高 DPI 清晰渲染 + 阿里系字体 + 环形进度图标 |
 | v1.15 | 面板可视化配置（`--config` / 右键）+ 配置热加载 |
@@ -362,6 +363,24 @@ goalkit inject --uninstall # 删除开机自启
 - `goalkit doctor` 末尾新增“面板 / 注入器”：自启、PID 是否存活、监视目录、CDP 是否可达。
 - 注入器：所有 WorkBuddy 窗口各注入一份（最多 4 个）；项目识别有 4 级锚点兜底；
   暂停/阻塞的目标在窄条上保留 30 分钟再隐藏；拖动位置写入 `panel.ui`，下次沿用。
+
+## 守护：掉线自动回来（v1.18.1）
+
+面板和注入器都是 `pythonw` 无窗口进程，**被外部结束或崩溃时没有任何提示**——这就是"突然不生效"的常见原因。
+现在由一个守护进程统一拉起：
+
+```bash
+goalkit supervise --install    # 写自启（单个入口）+ 立即拉起
+goalkit supervise --status     # 守护与子进程状态
+goalkit supervise --uninstall  # 停守护及子进程、删自启
+```
+
+| 行为 | 说明 |
+| --- | --- |
+| 单入口 | 启动项只剩 `goalkit-supervisor.cmd`，旧的面板/注入器 `.cmd` 会被移除，避免双开 |
+| 退出记录 | 子进程退出时把 exit code 写进 `goalkit-panel.log`（`supervisor: panel exited code=…`） |
+| 自动重启 | 每 5 秒巡检；5 秒内连续退出会退避 8 秒再试 |
+| 收摊 | `taskkill /T` 一并结束子进程；`goalkit teardown` 也会走这里 |
 
 ## 十条护栏
 

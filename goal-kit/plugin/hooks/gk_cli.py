@@ -35,6 +35,7 @@ USAGE = """goalkit <command>
   inject      把目标进度注入输入框工具栏（CDP，需调试端口 9222）
   setup       一键：装钩子 + 写面板/注入器自启（--watch 指定项目根）
   teardown    一键：停面板/注入器 + 删自启（钩子另用 uninstall）
+  supervise   守护：掉线自动重启（--install / --uninstall / --status）
   path        打印 bin 目录；`path --install` 写进 ~/.bashrc，`--uninstall` 撤销
   help        这份说明
 
@@ -241,21 +242,26 @@ def _alive(pid):
 
 
 def surfaces():
-    """doctor 尾部的展示面体检：自启、进程、CDP。"""
+    """doctor 尾部的展示面体检：守护、自启、子进程、CDP。"""
     sys.path.insert(0, HERE)
     from gk_panel import load_config, startup_dir
     cfg = load_config()
     print("\n面板 / 注入器")
-    for name, pidfile, cmd in (("面板", "goalkit-panel.pid", "goalkit-panel.cmd"),
-                               ("注入器", "goalkit-inject.pid", "goalkit-inject.cmd")):
+    sup = os.path.join(startup_dir(), "goalkit-supervisor.cmd")
+    sup_pid = None
+    try:
+        sup_pid = int(open(os.path.expanduser("~/.workbuddy/goalkit-supervisor.pid"), encoding="utf-8").read().strip())
+    except Exception:
+        pass
+    print("  守护    ：自启=%s 进程=%s" % ("有" if os.path.isfile(sup) else "无",
+                                         str(sup_pid) if _alive(sup_pid) else "未运行"))
+    for name, pidfile in (("面板", "goalkit-panel.pid"), ("注入器", "goalkit-inject.pid")):
         pid = None
         try:
             pid = int(open(os.path.expanduser("~/.workbuddy/" + pidfile), encoding="utf-8").read().strip())
         except Exception:
             pass
-        on = os.path.isfile(os.path.join(startup_dir(), cmd))
-        print("  %-6s 自启=%-2s 进程=%s" % (name, "有" if on else "无",
-                                           (str(pid) if _alive(pid) else "未运行")))
+        print("  %-6s：进程=%s" % (name, str(pid) if _alive(pid) else "未运行"))
     print("  监视目录：%s" % ("、".join(cfg["roots"]) or "（空）"))
     try:
         import json as _json
@@ -288,16 +294,18 @@ def setup_cmd(rest):
     panel_install(cfg["roots"])
     from gk_inject import install as inject_install
     inject_install(cfg["roots"])
+    from gk_supervisor import install as supervisor_install
+    supervisor_install()
     return 0
 
 
 def teardown_cmd():
     sys.path.insert(0, HERE)
-    from gk_panel import quit_panel, uninstall as panel_uninstall
-    from gk_inject import quit_inject, uninstall as inject_uninstall
-    quit_inject(quiet=True)
+    from gk_supervisor import uninstall as supervisor_uninstall
+    supervisor_uninstall()
+    from gk_panel import uninstall as panel_uninstall
+    from gk_inject import uninstall as inject_uninstall
     inject_uninstall()
-    quit_panel()
     panel_uninstall()
     print("已停止并移除面板 / 注入器的自启；配置与账本保留。")
     return 0
@@ -314,6 +322,11 @@ def main():
         script = os.path.join(ROOT, "install.py")
         args = [sys.executable, script] + (["--uninstall"] if cmd == "uninstall" else []) + rest
         return subprocess.call(args)
+
+    if cmd == "supervise":
+        sys.path.insert(0, HERE)
+        from gk_supervisor import main as sup_main
+        return sup_main(rest)
 
     if cmd == "setup":
         return setup_cmd(rest)
