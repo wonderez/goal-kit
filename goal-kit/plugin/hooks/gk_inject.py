@@ -139,7 +139,7 @@ BOOT = r"""
 def payload(roots):
     snap = collect(roots)
     g = next((x for x in snap["goals"] if x["path"] == snap["driver"]), None)
-    if not g:
+    if not g or g["status"] != "active":
         return {"total": 0}
     body_items = g.get("items") or []
     return {
@@ -156,34 +156,81 @@ def payload(roots):
     }
 
 
-def run(port, roots, interval, once=False):
+def _mutex_free():
+    """同名互斥体，防止起多个注入器互相抢着更新。"""
+    if os.name != "nt":
+        return True
     try:
-        c = CDP(port)
+        import ctypes
+        h = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\goalkit-inject")
+        _MUTEX["h"] = h
+        return ctypes.windll.kernel32.GetLastError() != 183
+    except Exception:
+        return True
+
+
+_MUTEX = {"h": None}
+
+
+def _pid_path():
+    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-inject.pid")
+
+
+def quit_inject():
+    try:
+        pid = int(open(_pid_path(), encoding="utf-8").read().strip())
+    except Exception:
+        print("没有正在跑的注入器")
+        return 0
+    try:
+        import subprocess
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        print("已结束注入器 %d" % pid)
     except Exception as exc:
-        print("连不上 CDP（%s）。WorkBuddy 需以 --remote-debugging-port=%d 启动。" % (exc, port))
-        return 2
+        print("结束失败：%s" % exc)
+    return 0
+
+
+def serve(port, roots, interval):
+    """常驻：等端口 → 注入 → 掉线重连；没 active 目标时胶囊自动隐藏。"""
     try:
-        boot = c.eval(BOOT)
-        log_error("inject: boot=%s port=%d" % (boot, port))
-        if once:
-            data = payload(roots)
-            print(c.eval("window.__gksGoal.update(%s); 'ok'" % json.dumps(data, ensure_ascii=False)))
-            return 0
-        while True:
-            data = payload(roots)
-            c.eval("window.__gksGoal.update(%s)" % json.dumps(data, ensure_ascii=False))
-            time.sleep(interval)
-    except KeyboardInterrupt:
+        with open(_pid_path(), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except Exception:
         pass
-    except CDPError as exc:
-        print("注入中断：%s" % exc)
-        return 1
-    finally:
+    c = None
+    logged_wait = False
+    while True:
         try:
-            c.eval("window.__gksGoal && window.__gksGoal.remove()")
-        except Exception:
-            pass
-        c.close()
+            if c is None:
+                c = CDP(port)
+                boot = c.eval(BOOT)
+                log_error("inject: attach port=%d boot=%s" % (port, boot))
+                logged_wait = False
+            data = payload(roots)
+            c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
+                   % json.dumps(data, ensure_ascii=False))
+        except Exception as exc:
+            if not logged_wait:
+                log_error("inject: waiting (%s)" % exc)
+                logged_wait = True
+            try:
+                if c:
+                    c.close()
+            except Exception:
+                pass
+            c = None
+            time.sleep(5)
+            continue
+        time.sleep(interval)
+
+
+def run_once(port, roots):
+    c = CDP(port)
+    print(c.eval(BOOT))
+    data = payload(roots)
+    print(c.eval("window.__gksGoal.update(%s); 'ok'" % json.dumps(data, ensure_ascii=False)))
+    c.close()
     return 0
 
 
@@ -198,6 +245,44 @@ def remove(port):
     return 0
 
 
+def startup_cmd():
+    appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs",
+                        "Startup", "goalkit-inject.cmd")
+
+
+def install(spawn=True):
+    exe = sys.executable.replace("python.exe", "pythonw.exe")
+    if not os.path.isfile(exe):
+        exe = sys.executable
+    script = os.path.join(os.path.expanduser("~"), ".workbuddy", "hooks", "gk_inject.py")
+    if not os.path.isfile(script):
+        script = os.path.abspath(__file__)
+    cmd = startup_cmd()
+    os.makedirs(os.path.dirname(cmd), exist_ok=True)
+    with open(cmd, "w", encoding="ascii", newline="\r\n") as f:
+        f.write('@echo off\r\nstart "" "%s" "%s" --daemon\r\n' % (exe, script))
+    print("已写入开机自启：%s" % cmd)
+    if spawn:
+        import subprocess
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
+        subprocess.Popen([exe, script, "--daemon"], creationflags=flags, close_fds=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("已拉起一个注入器（有 active 目标才显示胶囊）。")
+    return 0
+
+
+def uninstall():
+    cmd = startup_cmd()
+    try:
+        os.remove(cmd)
+        print("已删除自启：%s" % cmd)
+    except OSError:
+        print("没有自启项")
+    print("正在跑的注入器需手动结束（任务管理器 → pythonw），或等它随 WorkBuddy 重启。")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="goalkit inject")
     ap.add_argument("--port", type=int, default=9222)
@@ -205,15 +290,30 @@ def main(argv=None):
     ap.add_argument("--watch", action="append", default=[], help="额外扫描目录（可重复）")
     ap.add_argument("--once", action="store_true", help="注入一次后退出")
     ap.add_argument("--remove", action="store_true", help="移除注入的节点")
+    ap.add_argument("--daemon", action="store_true", help="常驻：掉线重连，等端口出现")
+    ap.add_argument("--install", action="store_true", help="写开机自启并立即拉起")
+    ap.add_argument("--uninstall", action="store_true", help="移除开机自启")
+    ap.add_argument("--quit", action="store_true", help="结束正在跑的注入器")
     args = ap.parse_args(argv)
 
+    if args.quit:
+        return quit_inject()
+    if args.uninstall:
+        return uninstall()
+    if args.install:
+        return install()
     if args.remove:
         return remove(args.port)
     roots = [os.getcwd()] + [os.path.abspath(p) for p in args.watch]
     for r in load_config().get("roots", []):
         if r not in roots:
             roots.append(r)
-    return run(args.port, roots, max(1.0, args.interval), once=args.once)
+    if args.once:
+        return run_once(args.port, roots)
+    if not _mutex_free():
+        print("已有一个注入器在跑")
+        return 0
+    serve(args.port, roots, max(1.0, args.interval))
 
 
 if __name__ == "__main__":

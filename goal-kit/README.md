@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.17.0。
+纯 Python 标准库，零依赖。当前版本 1.17.1。
 
 ## 快速开始（5 分钟）
 
@@ -325,10 +325,16 @@ WorkDaddy 证明了这条路：**不改进程、不改安装包**，用 `--remot
 `Runtime.evaluate` 挂自己的 DOM。goal-kit 用同样方式放一个小胶囊：
 
 ```bash
-goalkit inject            # 注入并每 3 秒刷新
+goalkit inject --install  # 推荐：写开机自启 + 立即拉起（常驻、断线重连）
+goalkit inject            # 前台跑，每 3 秒刷新
 goalkit inject --once     # 注入一次（调试）
 goalkit inject --remove   # 移除注入的节点
+goalkit inject --quit     # 结束常驻注入器
+goalkit inject --uninstall # 删除开机自启
 ```
+
+**显示规则**：只认 `status: active` 的账本——有目标执行就出现，暂停 / 阻塞 / 收口后自动消失；
+注入器本身常驻（约 20 MB），WorkBuddy 没开时每 5 秒重试，端口一出现就挂上去。
 
 | 项 | 实现 |
 | --- | --- |

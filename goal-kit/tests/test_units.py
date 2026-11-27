@@ -235,3 +235,16 @@ def test_cdp_pick_page(monkeypatch):
         {"type": "other", "title": "WorkBuddy", "url": "ws://x"},
     ])
     assert gk_cdp.pick_page()["title"] == "WorkBuddy"
+
+
+def test_inject_only_active(monkeypatch):
+    import gk_inject
+    base = {"path": "p", "goal": "g", "used": 1, "max_rounds": 20, "checked": 1,
+            "total": 3, "evidence": 1, "next": "n", "items": []}
+    for st in ("done", "paused", "blocked"):
+        fake = {"goals": [dict(base, status=st)], "driver": "p", "active": 1}
+        monkeypatch.setattr(gk_inject, "collect", lambda roots, f=fake: f)
+        assert gk_inject.payload(["x"])["total"] == 0, st
+    fake = {"goals": [dict(base, status="active")], "driver": "p", "active": 1}
+    monkeypatch.setattr(gk_inject, "collect", lambda roots, f=fake: f)
+    assert gk_inject.payload(["x"])["total"] == 3
