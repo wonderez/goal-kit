@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.14.0。
+纯 Python 标准库，零依赖。当前版本 1.15.0。
 
 ## 文档地图
 
@@ -233,7 +233,12 @@ goalkit panel --watch D:/作品/mind --watch D:/作品/Horror   # 多项目
 goalkit panel --auto          # 有 active 目标才显示，收口后自动隐藏
 goalkit panel --install --watch D:/作品 --watch D:/10_Projects   # 开机自启 + 立即拉起
 goalkit panel --uninstall     # 移除自启与配置
+goalkit panel --config        # 可视化设置窗（目录/任务栏/自动隐藏/刷新间隔/自启）
 ```
+
+**可视化配置**：`goalkit panel --config`，或**右键点窄条**打开。窗内可增删监视目录（目录选择器）、
+开关任务栏进度与"仅前台显示"、调刷新间隔（2–30 s）、一键装/卸开机自启，并实时预览窄条文案。
+保存写 `~/.workbuddy/goalkit-panel.json`；常驻实例每个周期重读配置，**不用重启**即可生效。
 
 | 面 | 表现 | 说明 |
 | --- | --- | --- |

@@ -174,3 +174,22 @@ def test_panel_startup_script(tmp_path):
     assert s.startswith("@echo off")
     assert "pythonw.exe" in s and 'gk_panel.py" --auto' in s
     assert s.isascii(), "启动脚本必须是纯 ASCII，中文目录走配置文件"
+
+
+def test_write_startup_merges_config(tmp_path, monkeypatch):
+    import gk_panel
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr(gk_panel, "_script", lambda: r"C:\kit\gk_panel.py")
+    monkeypatch.setattr(gk_panel, "_pythonw", lambda: r"C:\py\pythonw.exe")
+    gk_panel.save_config({"roots": ["old"], "taskbar": False, "poll": 7})
+    proj = str(tmp_path / "proj")
+    os.makedirs(proj, exist_ok=True)
+    gk_panel.write_startup([proj])
+    cfg = gk_panel.load_config()
+    assert cfg["roots"] == [proj]
+    assert cfg["taskbar"] is False and cfg["poll"] == 7, "写启动项不能吞掉其它配置键"
+    cmd = os.path.join(gk_panel.startup_dir(), "goalkit-panel.cmd")
+    assert os.path.isfile(cmd)
+    assert open(cmd, "rb").read().decode("ascii").count("--auto") == 1

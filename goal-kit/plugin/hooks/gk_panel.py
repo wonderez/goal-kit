@@ -218,6 +218,26 @@ def single_instance():
         return True
 
 
+def write_startup(roots, extra=None):
+    """写配置 + 启动项，不拉起进程（GUI 与 CLI 共用）。其他配置键保留。"""
+    pythonw = _pythonw()
+    script = _script()
+    cmd_path = os.path.join(startup_dir(), "goalkit-panel.cmd")
+    cfg = load_config()
+    cfg["roots"] = [os.path.abspath(r) for r in roots]
+    if extra:
+        cfg.update(extra)
+    save_config(cfg)
+    os.makedirs(os.path.dirname(cmd_path), exist_ok=True)
+    with open(cmd_path, "w", encoding="ascii", newline="\r\n") as f:
+        f.write(startup_script(pythonw, script))
+    return cmd_path
+
+
+def autostart_on():
+    return os.path.isfile(os.path.join(startup_dir(), "goalkit-panel.cmd"))
+
+
 def install(roots, dry=False):
     pythonw = _pythonw()
     script = _script()
@@ -232,10 +252,7 @@ def install(roots, dry=False):
         print(startup_script(pythonw, script).strip())
         print("[dry-run] 未写入")
         return 0
-    save_config(cfg)
-    os.makedirs(os.path.dirname(cmd_path), exist_ok=True)
-    with open(cmd_path, "w", encoding="ascii", newline="\r\n") as f:
-        f.write(startup_script(pythonw, script))
+    write_startup(cfg["roots"])
     print("\n已安装：下次登录自动启动；现在先拉起一个。")
     spawn_auto()
     return 0
@@ -430,6 +447,13 @@ def _win():
 def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     import tkinter as tk
 
+    cfg = load_config()
+    base_roots = list(roots)
+    roots = base_roots + [r for r in cfg.get("roots", []) if r not in base_roots] if auto else roots
+    want_taskbar = bool(cfg.get("taskbar", True))
+    autohide = autohide or bool(cfg.get("autohide", False))
+    poll = max(2, int(cfg.get("poll", 3) or 3))
+
     taskbar = _Taskbar()
     hwnds, _ = _win()
     last_scan = time.time()
@@ -508,14 +532,20 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
     snap = {"last": {"goals": [], "driver": None, "active": 0}}
 
     def refresh():
-        nonlocal hwnds, last_scan
+        nonlocal hwnds, last_scan, roots, want_taskbar, autohide, poll
+        cfg = load_config()      # 设置窗保存后，下个周期自动生效
+        want_taskbar = bool(cfg.get("taskbar", True))
+        autohide = bool(cfg.get("autohide", False))
+        poll = max(2, int(cfg.get("poll", 3) or 3))
+        if auto:
+            roots = base_roots + [r for r in cfg.get("roots", []) if r not in base_roots]
         s = collect(roots)
         snap["last"] = s
         head, more = strip_text(s)
         canvas.itemconfigure(label, text=head)
         canvas.itemconfigure(extra, text=more)
         g = next((x for x in s["goals"] if x["path"] == s["driver"]), None)
-        if taskbar.ok:
+        if taskbar.ok and want_taskbar:
             if time.time() - last_scan > 30:
                 hwnds, _ = _win()
                 last_scan = time.time()
@@ -543,7 +573,7 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
             elif not root.winfo_viewable():
                 root.deiconify()
                 root.attributes("-topmost", True)
-        root.after(POLL_MS, refresh)
+        root.after(poll * 1000, refresh)
 
     # 拖动
     drag = {"x": 0, "y": 0}
@@ -556,12 +586,22 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
 
     canvas.bind("<Button-1>", lambda e: (start(e), toggle()))
     canvas.bind("<B1-Motion>", move)
+    canvas.bind("<Button-3>", lambda e: open_config())
     root.bind("<Escape>", lambda e: (close_popup(), root.destroy()))
 
     def bye():
         for h_ in hwnds:
             taskbar.clear(h_)
         root.destroy()
+
+    def open_config():
+        """右键窄条 → 打开设置窗（独立进程，关掉不影响面板）。"""
+        try:
+            import subprocess
+            subprocess.Popen([_pythonw(), _script(), "--config"], close_fds=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
 
     root.protocol("WM_DELETE_WINDOW", bye)
     refresh()
@@ -571,6 +611,162 @@ def run_gui(roots, taskbar_only=False, autohide=False, smoke_ms=0, auto=False):
 
 
 # ---------- CLI ----------
+
+# ---------- 可视化配置 ----------
+
+def run_config(smoke_ms=0):
+    """设置窗：目录、任务栏、自动隐藏、刷新间隔、开机自启。保存即热加载。"""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    cfg = load_config()
+    roots = list(cfg.get("roots") or [])
+    if not roots:
+        cwd = os.getcwd()
+        if os.path.isfile(os.path.join(cwd, "GOAL.md")):
+            roots = [cwd]
+
+    root = tk.Tk()
+    root.title("goal-kit 目标面板 · 设置")
+    root.configure(bg=BG)
+    w, h = 580, 540
+    x = (root.winfo_screenwidth() - w) // 2
+    y = (root.winfo_screenheight() - h) // 2
+    root.geometry("%dx%d+%d+%d" % (w, h, x, y))
+
+    def label(text, size=9, color=TEXT, bold=False):
+        return tk.Label(root, text=text, bg=BG, fg=color,
+                        font=("Microsoft YaHei UI", size, "bold" if bold else "normal"), anchor="w")
+
+    def button(parent, text, cmd, width=10):
+        return tk.Button(parent, text=text, command=cmd, width=width, relief="flat", bd=0,
+                         bg="#232327", fg=TEXT, activebackground="#2c2c31", activeforeground=TEXT,
+                         font=("Microsoft YaHei UI", 9), cursor="hand2")
+
+    label("目标面板设置", 13, TEXT, True).place(x=24, y=18)
+    label("改动保存后，常驻面板会在下个刷新周期自动应用", 9, MUTED).place(x=24, y=46)
+
+    label("监视目录", 10, TEXT, True).place(x=24, y=80)
+    box = tk.Listbox(root, bg=BG_SOFT, fg=TEXT, selectbackground="#2f6b5b", selectforeground="#ffffff",
+                     highlightthickness=0, bd=0, font=("Microsoft YaHei UI", 9), height=5,
+                     activestyle="none")
+    box.place(x=24, y=102, width=420, height=104)
+    for r in roots:
+        box.insert("end", r)
+
+    def add_dir():
+        p = filedialog.askdirectory(title="选择要监视的项目目录（其下子项目也会被扫描）")
+        if not p:
+            return
+        p = os.path.abspath(p)
+        if p not in roots:
+            roots.append(p)
+            box.insert("end", p)
+            preview()
+
+    def del_dir():
+        for i in reversed(box.curselection()):
+            box.delete(i)
+            del roots[i]
+        preview()
+
+    button(root, "添加目录", add_dir, 9).place(x=456, y=102, width=100)
+    button(root, "移除所选", del_dir, 9).place(x=456, y=136, width=100)
+
+    label("显示", 10, TEXT, True).place(x=24, y=224)
+    v_task = tk.BooleanVar(value=bool(cfg.get("taskbar", True)))
+    v_hide = tk.BooleanVar(value=bool(cfg.get("autohide", False)))
+    for text, var, yy in (("在任务栏图标显示进度（Windows）", v_task, 246),
+                          ("只在 WorkBuddy 前台时显示窄条", v_hide, 272)):
+        tk.Checkbutton(root, text=text, variable=var, bg=BG, fg=TEXT, selectcolor=BG_SOFT,
+                       activebackground=BG, activeforeground=TEXT, highlightthickness=0,
+                       font=("Microsoft YaHei UI", 9), anchor="w",
+                       command=lambda: preview()).place(x=24, y=yy)
+
+    label("刷新间隔", 9, MUTED).place(x=24, y=306)
+    v_poll = tk.StringVar(value=str(int(cfg.get("poll", 3))))
+    tk.Spinbox(root, from_=2, to=30, increment=1, width=4, textvariable=v_poll, bg=BG_SOFT, fg=TEXT,
+               relief="flat", bd=0, buttonbackground="#232327", insertbackground=TEXT,
+               font=("Microsoft YaHei UI", 9)).place(x=96, y=302)
+    label("秒", 9, MUTED).place(x=150, y=306)
+
+    label("开机自启", 10, TEXT, True).place(x=24, y=344)
+    st = label("", 9, MUTED)
+    st.place(x=96, y=346)
+
+    def refresh_status():
+        st.configure(text="已安装" if autostart_on() else "未安装",
+                     fg=ACCENT if autostart_on() else MUTED)
+
+    def do_start():
+        save(quiet=True)
+        write_startup(roots)
+        refresh_status()
+        note("已写入开机自启；下次登录自动运行")
+
+    def do_stop():
+        try:
+            os.remove(os.path.join(startup_dir(), "goalkit-panel.cmd"))
+        except OSError:
+            pass
+        refresh_status()
+        note("已移除开机自启（正在跑的实例不受影响）")
+
+    button(root, "安装", do_start, 6).place(x=160, y=340, width=64)
+    button(root, "移除", do_stop, 6).place(x=230, y=340, width=64)
+    refresh_status()
+
+    label("预览", 10, TEXT, True).place(x=24, y=384)
+    prev = label("…", 9, TEXT)
+    prev.place(x=24, y=408)
+    prev2 = label("", 9, MUTED)
+    prev2.place(x=24, y=430)
+
+    msg = label("", 9, ACCENT)
+    msg.place(x=24, y=508)
+
+    def note(text, color=ACCENT):
+        msg.configure(text=text, fg=color)
+
+    def preview():
+        rs = [r for r in roots if os.path.isdir(r)]
+        if not rs:
+            prev.configure(text="还没有监视目录")
+            prev2.configure(text="添加一个包含 GOAL.md 的项目目录")
+            return
+        s = collect(rs)
+        head, more = strip_text(s)
+        prev.configure(text=head + ("   " + more if more else ""))
+        prev2.configure(text="扫描到 %d 个账本，其中进行中 %d 个" % (len(s["goals"]), s["active"]))
+
+    def save(quiet=False):
+        data = load_config()
+        data.update({
+            "roots": [r for r in roots if os.path.isdir(r)],
+            "taskbar": bool(v_task.get()),
+            "autohide": bool(v_hide.get()),
+            "poll": max(2, min(30, int(v_poll.get() or 3))),
+        })
+        save_config(data)
+        if autostart_on():
+            write_startup(data["roots"])
+        if not quiet:
+            note("已保存。面板会在 %d 秒内应用" % data["poll"])
+
+    def done():
+        save(quiet=True)
+        root.destroy()
+
+    button(root, "取消", root.destroy, 8).place(x=380, y=474, width=80)
+    button(root, "保存并应用", done, 10).place(x=468, y=474, width=100)
+
+    preview()
+    root.bind("<Escape>", lambda e: root.destroy())
+    if smoke_ms:
+        root.after(int(smoke_ms), root.destroy)
+    root.mainloop()
+    return 0
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="goalkit panel", add_help=True)
@@ -584,9 +780,12 @@ def main(argv=None):
     ap.add_argument("--install", action="store_true", help="写入开机自启并立即拉起")
     ap.add_argument("--uninstall", action="store_true", help="移除开机自启与配置")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要写入的内容")
+    ap.add_argument("--config", action="store_true", help="打开可视化设置窗")
     ap.add_argument("--watch", action="append", default=[], help="额外扫描的项目目录（可重复）")
     args = ap.parse_args(argv)
 
+    if args.config:
+        return run_config(args.smoke)
     if args.uninstall:
         return uninstall(args.dry_run)
     if args.install:
