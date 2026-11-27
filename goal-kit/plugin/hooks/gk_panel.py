@@ -96,7 +96,8 @@ def read_goal(path):
     for ln in items_body(body).splitlines():
         m = re.match(ITEM_ANY, ln)
         if m:
-            items.append({"t": m.group(1).strip()[:60], "done": "[x]" in ln[:8].lower()})
+            text = re.split(r"\s+verify:\s*", m.group(1).strip(), flags=re.I)[0].strip()
+            items.append({"t": text, "done": "[x]" in ln[:8].lower()})
     return {
         "path": os.path.abspath(path),
         "goal": fget(fm, "goal", "（未填写）"),

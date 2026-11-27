@@ -43,16 +43,16 @@ BOOT = r"""
   .gks-track{fill:none;stroke:rgba(255,255,255,.18);stroke-width:2}
   .gks-arc{fill:none;stroke:#7cc4a4;stroke-width:2;stroke-linecap:round;
     stroke-dasharray:37.699;stroke-dashoffset:37.699;transition:stroke-dashoffset .4s}
-  .gks-pop{position:fixed;z-index:2147483000;width:332px;padding:10px 12px;border-radius:10px;
+  .gks-pop{position:fixed;z-index:2147483000;width:388px;padding:10px 12px;border-radius:10px;
     box-sizing:border-box;overflow:auto;
     background:#1c1c20;border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 32px rgba(0,0,0,.45);
     color:#e6e6ea;font:12px/1.5 -apple-system,"Microsoft YaHei UI",sans-serif;display:none}
   .gks-pop h4{margin:0 0 4px;font-size:12px;font-weight:600;color:#f0f0f4;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    white-space:normal;word-break:break-word}
   .gks-pop .gks-meta{color:#8f8f98;font-size:11px;margin-bottom:8px}
-  .gks-pop ul{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto}
-  .gks-pop li{display:flex;gap:6px;padding:2px 0;color:#c9c9d1;min-width:0}
-  .gks-pop li .gks-t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gks-pop ul{list-style:none;margin:0;padding:0;max-height:46vh;overflow:auto}
+  .gks-pop li{display:flex;gap:6px;padding:3px 0;color:#c9c9d1;min-width:0}
+  .gks-pop li .gks-t{flex:1;min-width:0;white-space:normal;word-break:break-word;line-height:1.45}
   .gks-pop li .gks-mark{width:14px;flex:0 0 14px;color:#6f6f78;text-align:center}
   .gks-pop li.done .gks-mark{color:#7cc4a4}
   .gks-pop li.done .gks-t{color:#8b8b94;text-decoration:line-through}
@@ -85,9 +85,9 @@ BOOT = r"""
   let hideTimer = 0;
 
   const render = () => {
-    if (!data || !data.total) { el.style.display = 'none'; return; }
+    if (!data || !data.total) { el.style.display = 'none'; pop.style.display = 'none'; return; }
     el.style.display = 'inline-flex';
-    el.querySelector('.gks-txt').textContent = data.used + '/' + data.max + ' · ' + data.left + ' 项';
+    el.querySelector('.gks-txt').textContent = data.checked + '/' + data.total + ' · ' + data.used + '轮';
     const arc = el.querySelector('.gks-arc');
     const ratio = Math.max(0, Math.min(1, data.checked / data.total));
     arc.style.strokeDashoffset = String(37.699 * (1 - ratio));
@@ -98,11 +98,10 @@ BOOT = r"""
   const showPop = () => {
     if (!data) return;
     const all = data.items || [];
-    const items = all.slice(0, 6).map(it =>
+    const items = all.map(it =>
       '<li class="' + (it.done ? 'done' : '') + '"><span class="gks-mark">'
       + (it.done ? '✓' : '○') + '</span><span class="gks-t">' + it.t + '</span></li>').join('')
-      + (all.length > 6 ? '<li><span class="gks-mark">…</span><span class="gks-t">还有 '
-         + (all.length - 6) + ' 项，见账本</span></li>' : '');
+      ;
     pop.innerHTML = '<h4>' + data.title + '</h4>'
       + '<div class="gks-meta">第 ' + data.used + ' / ' + data.max + ' 轮 · 已勾 '
       + data.checked + ' / ' + data.total + ' · 证据 ' + data.evidence + ' 条</div>'
@@ -115,7 +114,7 @@ BOOT = r"""
     // 锚在胶囊上方：用 bottom 定位，内容再高也只向上长，不会被窗口底边裁掉
     pop.style.top = 'auto';
     pop.style.bottom = (window.innerHeight - r.top + 8) + 'px';
-    pop.style.maxHeight = Math.max(120, r.top - 16) + 'px';
+    pop.style.maxHeight = Math.max(160, r.top - 12) + 'px';
   };
   const hidePop = () => { pop.style.display = 'none'; };
 
@@ -124,6 +123,16 @@ BOOT = r"""
   pop.addEventListener('mouseenter', () => clearTimeout(hideTimer));
   pop.addEventListener('mouseleave', hidePop);
   window.addEventListener('scroll', hidePop, true);
+
+  window.__gksProject = () => {
+    try {
+      const card = document.querySelector('.cb-agent-card[class*="_selected"]');
+      const sec = card && card.closest('.collapsible-section');
+      if (!sec) return '';
+      const h = sec.querySelector('[class*="header"],[class*="title"]') || sec.firstElementChild;
+      return ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
+    } catch (e) { return ''; }
+  };
 
   window.__gksGoal = {
     update(d) { data = d; render(); if (pop.style.display === 'block') showPop(); },
@@ -195,6 +204,41 @@ def quit_inject():
     return 0
 
 
+_FIND_CACHE = {}
+
+
+def project_hint(c):
+    """当前会话所属项目（侧栏分组标题 = 目录名）；拿不到返回空串。"""
+    try:
+        return (c.eval("window.__gksProject ? window.__gksProject() : ''") or "").strip()
+    except Exception:
+        return ""
+
+
+def find_project(name, roots, depth=3):
+    """在监视根目录里按目录名找项目，最多往下 3 层。"""
+    if not name:
+        return None
+    key = name.lower()
+    hit = _FIND_CACHE.get(key)
+    if hit and time.time() - hit[1] < 300:
+        return hit[0]
+    skip = {"node_modules", ".git", "__pycache__", "venv", ".venv", "dist", "build"}
+    for root in roots:
+        root = os.path.abspath(root)
+        base = root.count(os.sep)
+        for dirpath, dirnames, _ in os.walk(root):
+            if dirpath.count(os.sep) - base > depth:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
+            if os.path.basename(dirpath).lower() == key:
+                _FIND_CACHE[key] = (dirpath, time.time())
+                return dirpath
+    _FIND_CACHE[key] = (None, time.time())
+    return None
+
+
 def serve(port, roots, interval):
     """常驻：等端口 → 注入 → 掉线重连；没 active 目标时胶囊自动隐藏。"""
     try:
@@ -211,7 +255,14 @@ def serve(port, roots, interval):
                 boot = c.eval(BOOT)
                 log_error("inject: attach port=%d boot=%s" % (port, boot))
                 logged_wait = False
-            data = payload(roots)
+            if not c.eval("!!window.__gksGoal"):
+                c.eval(BOOT)
+            name = project_hint(c)
+            if name:
+                proj = find_project(name, roots)
+                data = payload([proj] if proj else [])
+            else:
+                data = payload(roots)
             c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
                    % json.dumps(data, ensure_ascii=False))
         except Exception as exc:
@@ -232,7 +283,9 @@ def serve(port, roots, interval):
 def run_once(port, roots):
     c = CDP(port)
     print(c.eval(BOOT))
-    data = payload(roots)
+    name = project_hint(c)
+    proj = find_project(name, roots) if name else None
+    data = payload([proj] if proj else ([] if name else roots))
     print(c.eval("window.__gksGoal.update(%s); 'ok'" % json.dumps(data, ensure_ascii=False)))
     c.close()
     return 0

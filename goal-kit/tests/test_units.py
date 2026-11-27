@@ -248,3 +248,19 @@ def test_inject_only_active(monkeypatch):
     fake = {"goals": [dict(base, status="active")], "driver": "p", "active": 1}
     monkeypatch.setattr(gk_inject, "collect", lambda roots, f=fake: f)
     assert gk_inject.payload(["x"])["total"] == 3
+
+
+def test_find_project(tmp_path):
+    import gk_inject
+    gk_inject._FIND_CACHE.clear()
+    deep = tmp_path / "a" / "b" / "myproj"
+    deep.mkdir(parents=True)
+    assert gk_inject.find_project("myproj", [str(tmp_path)]) == str(deep)
+    assert gk_inject.find_project("missing", [str(tmp_path)]) is None
+
+
+def test_items_strip_verify(tmp_path):
+    import gk_panel
+    _write_goal(str(tmp_path), items=("- [ ] 做 A verify: node -e \"x\"",))
+    g = gk_panel.collect([str(tmp_path)])["goals"][0]
+    assert g["items"][0]["t"] == "做 A"
