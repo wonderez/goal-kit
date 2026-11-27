@@ -277,6 +277,17 @@ def surfaces():
         with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=2) as r:
             n = len([x for x in _json.loads(r.read()) if x.get("type") == "page"])
         print("  CDP     ：可达（%d 个页面）" % n)
+        try:
+            from gk_cdp import CDP
+            from gk_inject import context, resolve_dir
+            c = CDP(9222)
+            ctx = context(c)
+            c.close()
+            cwd, src = resolve_dir(ctx, cfg["roots"])
+            label = ctx.get("project") or (ctx.get("title") or "")[:18] or "?"
+            print("  解析    ：%s → %s (%s)" % (label, cwd or "未解析", src))
+        except Exception as exc:
+            print("  解析    ：不可用（%s）" % exc)
     except Exception:
         print("  CDP     ：不可达（注入器会等待）")
 

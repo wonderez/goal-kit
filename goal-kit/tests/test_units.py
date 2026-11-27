@@ -289,3 +289,39 @@ def test_view_states(tmp_path):
     assert v["state"] == "empty" and gk_view.chip_text(v) == "无验收项"
     v = gk_view.view(dict(base, status="active"), active_count=3)
     assert v["extra"] == "+2"
+
+
+def _session_file(home, slug, name, title, cwd):
+    d = home / ".workbuddy" / "projects" / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / (name + ".jsonl")).write_text(
+        json.dumps({"type": "x", "aiTitle": title, "cwd": str(cwd)}, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+
+
+def test_sessions_resolve(tmp_path, monkeypatch):
+    import gk_sessions
+    home = tmp_path / "home"
+    proj = tmp_path / "projA"
+    proj.mkdir(parents=True)
+    _session_file(home, "slug", "s1", "会话 A", proj)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    gk_sessions._CACHE.update({"at": 0.0, "files": {}})
+    cwd, src = gk_sessions.resolve("会话 A")
+    assert src == "session"
+    assert os.path.normcase(cwd) == os.path.normcase(str(proj))
+
+
+def test_sessions_disambiguate_by_project(tmp_path, monkeypatch):
+    import gk_sessions
+    home = tmp_path / "home"
+    a = tmp_path / "alpha"; b = tmp_path / "beta"
+    a.mkdir(); b.mkdir()
+    _session_file(home, "s1", "one", "同名会话", a)
+    _session_file(home, "s2", "two", "同名会话", b)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    gk_sessions._CACHE.update({"at": 0.0, "files": {}})
+    cwd, _ = gk_sessions.resolve("同名会话", "beta")
+    assert os.path.normcase(cwd) == os.path.normcase(str(b))

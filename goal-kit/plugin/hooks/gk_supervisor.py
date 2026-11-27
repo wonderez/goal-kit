@@ -59,9 +59,10 @@ def run():
                     if time.time() - last_start.get(name, 0) < 5:
                         time.sleep(8)          # 连续秒退就慢一点
                 try:
+                    err = open(os.path.join(os.path.expanduser("~"), ".workbuddy",
+                                            "goalkit-%s.err" % name), "a", encoding="utf-8")
                     procs[name] = subprocess.Popen(_child(name), creationflags=flags,
-                                                   stdout=subprocess.DEVNULL,
-                                                   stderr=subprocess.DEVNULL)
+                                                   stdout=err, stderr=err)
                     last_start[name] = time.time()
                     log_error("supervisor: %s -> pid=%d" % (name, procs[name].pid))
                 except Exception as exc:

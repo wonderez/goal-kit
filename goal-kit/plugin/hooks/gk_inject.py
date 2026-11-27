@@ -17,6 +17,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import gk_sessions
 import gk_view
 from gk_cdp import CDP
 from gk_panel import collect, load_config, save_config, log_error
@@ -58,7 +59,7 @@ BOOT = r"""
   const mo = new MutationObserver(() => { if (!document.getElementById(CHIP)) mount(); });
   mo.observe(document.body, { childList: true, subtree: true });
 
-  window.__gksProject = () => {
+  window.__gksContext = () => {
     try {
       const anchors = ['.cb-agent-card[class*="_selected"]', '[aria-current="true"]',
                        '.conversation-item--active', '.conversation-item [class*="selected"]'];
@@ -69,13 +70,19 @@ BOOT = r"""
         }
         if (card) break;
       }
+      const lines = card ? (card.innerText || '').trim().split(String.fromCharCode(10)) : [];
+      const title = (lines[0] || '').trim();
       const sec = card && card.closest('.collapsible-section');
-      if (!sec) return '';
-      const h = sec.querySelector('[class*="header"],[class*="title"]') || sec.firstElementChild;
-      const name = ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
-      return name === '全部' ? '' : name;
-    } catch (e) { return ''; }
+      let project = '';
+      if (sec) {
+        const h = sec.querySelector('[class*="header"],[class*="title"]') || sec.firstElementChild;
+        project = ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
+        if (project === '全部') project = '';
+      }
+      return { project: project, title: title };
+    } catch (e) { return { project: '', title: '' }; }
   };
+  window.__gksProject = () => window.__gksContext().project;
 
   window.__gksGoal = {
     update(d) {
@@ -112,19 +119,25 @@ def payload(roots):
     }
 
 
-def _mutex_free():
-    if os.name != "nt":
-        return True
+def _alive(pid):
     try:
         import ctypes
-        h = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\goalkit-inject")
-        _MUTEX["h"] = h
-        return ctypes.windll.kernel32.GetLastError() != 183
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
     except Exception:
-        return True
+        pass
+    return False
 
 
-_MUTEX = {"h": None}
+def _already_running():
+    """用 pid 文件判存活（互斥体在句柄继承时会假阳性，已弃用）。"""
+    try:
+        pid = int(open(_pid_path(), encoding="utf-8").read().strip())
+    except Exception:
+        return False
+    return _alive(pid)
 
 
 def _pid_path():
@@ -153,11 +166,39 @@ def quit_inject(quiet=False):
     return 0
 
 
-def project_hint(c):
+def context(c):
+    """页面当前会话：{project, title}；旧页面没有 __gksContext 时退回项目名。"""
     try:
-        return (c.eval("window.__gksProject ? window.__gksProject() : ''") or "").strip()
+        raw = c.eval("window.__gksContext ? window.__gksContext() : null")
+        if isinstance(raw, dict):
+            return {"project": (raw.get("project") or "").strip(),
+                    "title": (raw.get("title") or "").strip()}
     except Exception:
-        return ""
+        pass
+    try:
+        return {"project": (c.eval("window.__gksProject ? window.__gksProject() : ''") or "").strip(),
+                "title": ""}
+    except Exception:
+        return {"project": "", "title": ""}
+
+
+def project_hint(c):
+    return context(c).get("project", "")
+
+
+def resolve_dir(ctx, roots):
+    """返回 (目录, 来源)：session → roots → miss。"""
+    title = ctx.get("title") or ""
+    project = ctx.get("project") or ""
+    if title:
+        cwd, src = gk_sessions.resolve(title, project)
+        if cwd:
+            return cwd, src
+    if project:
+        p = find_project(project, roots)
+        if p:
+            return p, "roots"
+    return None, "miss"
 
 
 def find_project(name, roots, depth=3):
@@ -188,7 +229,7 @@ _FIND_CACHE = {}
 
 
 def serve(port, roots, interval):
-    """常驻：每个窗口一枚胶囊；切对话/切项目最多 2 秒跟上。"""
+    """常驻：每个窗口一枚胶囊；解析链 会话索引 → 监视目录 → 记忆 → 隐藏。"""
     try:
         with open(_pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
@@ -213,7 +254,7 @@ def serve(port, roots, interval):
                     continue
                 c = CDP(port, target=t)
                 c.eval(BOOT)
-                sessions[t["id"]] = {"c": c, "name": "", "at": 0.0}
+                sessions[t["id"]] = {"c": c, "path": "", "src": "", "at": 0.0}
                 log_error("inject: attach %s" % t["id"][:8])
             for tid, s in list(sessions.items()):
                 c = s["c"]
@@ -223,15 +264,17 @@ def serve(port, roots, interval):
                     if not enabled:
                         c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
                         continue
-                    name = project_hint(c)
-                    if name:
-                        s["name"], s["at"] = name, time.time()
-                    elif time.time() - s["at"] > 15:
-                        # 60 秒内拿不到项目就当"不知道"，宁可隐藏也不串台
+                    ctx = context(c)
+                    cwd, src = resolve_dir(ctx, roots)
+                    if not cwd and s["path"] and time.time() - s["at"] < 15:
+                        cwd, src = s["path"], "memory"
+                    if not cwd:
                         c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
                         continue
-                    proj = find_project(s["name"], roots)
-                    data = payload([proj]) if proj else {"total": 0}
+                    if cwd != s["path"] or src != s["src"]:
+                        log_error("inject: %s -> %s (%s)" % (ctx.get("project") or ctx.get("title", "")[:16] or "?", cwd, src))
+                    s["path"], s["src"], s["at"] = cwd, src, time.time()
+                    data = payload([cwd])
                     c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
                            % json.dumps(data, ensure_ascii=False))
                 except Exception as exc:
@@ -257,9 +300,11 @@ def serve(port, roots, interval):
 def run_once(port, roots):
     c = CDP(port)
     print(c.eval(BOOT))
-    name = project_hint(c)
-    proj = find_project(name, roots) if name else None
-    data = payload([proj]) if proj else {"total": 0}
+    cwd, src = resolve_dir(context(c), roots)
+    if not cwd and roots:
+        cwd, src = roots[0], "roots"
+    print("解析：%s" % (("%s (%s)" % (cwd, src)) if cwd else "未解析"))
+    data = payload([cwd]) if cwd else {"total": 0}
     print(c.eval("window.__gksGoal.update(%s); 'ok'" % json.dumps(data, ensure_ascii=False)))
     c.close()
     return 0
@@ -288,13 +333,7 @@ def install(roots=None, spawn=True):
         cfg["roots"] = [os.path.abspath(r) for r in roots]
         save_config(cfg)
     if not cfg.get("roots"):
-        cwd = os.getcwd()
-        if os.path.isfile(os.path.join(cwd, "GOAL.md")) or os.path.isdir(os.path.join(cwd, "GOALS")):
-            cfg["roots"] = [cwd]
-            save_config(cfg)
-        else:
-            print("没有监视目录：请用 `goalkit inject --install --watch D:/作品` 指定项目根。")
-            return 2
+        print("未配置监视目录：改由会话记录自动解析 cwd（无需 --watch）。")
     exe = sys.executable.replace("python.exe", "pythonw.exe")
     if not os.path.isfile(exe):
         exe = sys.executable
@@ -362,7 +401,7 @@ def main(argv=None):
             roots.append(r)
     if args.once:
         return run_once(args.port, roots)
-    if not _mutex_free():
+    if _already_running():
         print("已有一个注入器在跑")
         return 0
     serve(args.port, roots, max(1.0, args.interval))
