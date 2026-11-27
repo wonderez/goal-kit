@@ -6,7 +6,7 @@
 
 ## 快速开始（5 分钟）
 
-前置：钩子已装（`python install.py --scope user`），面板已装（`goalkit panel --install --watch <父目录>`）。
+前置：钩子已装（`python3 install.py --scope user`），面板已装（`goalkit panel --install --watch <父目录>`；`goalkit` 不在 PATH 时用 `python3 ~/.workbuddy/hooks/gk_cli.py panel ...`）。
 
 1. **开目标**（任意项目目录）
    ```
