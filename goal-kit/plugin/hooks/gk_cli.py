@@ -241,6 +241,13 @@ def _alive(pid):
     return False
 
 
+def _pid(name):
+    try:
+        return int(open(os.path.expanduser("~/.workbuddy/" + name), encoding="utf-8").read().strip())
+    except Exception:
+        return 0
+
+
 def surfaces():
     """doctor 尾部的展示面体检：守护、自启、子进程、CDP。"""
     sys.path.insert(0, HERE)
@@ -255,7 +262,8 @@ def surfaces():
         pass
     print("  守护    ：自启=%s 进程=%s" % ("有" if os.path.isfile(sup) else "无",
                                          str(sup_pid) if _alive(sup_pid) else "未运行"))
-    for name, pidfile in (("面板", "goalkit-panel.pid"), ("注入器", "goalkit-inject.pid")):
+    print("  面板    ：%s" % ("运行中" if _alive(_pid("goalkit-panel.pid")) else "未启用（可选）"))
+    for name, pidfile in (("注入器", "goalkit-inject.pid"),):
         pid = None
         try:
             pid = int(open(os.path.expanduser("~/.workbuddy/" + pidfile), encoding="utf-8").read().strip())
@@ -291,7 +299,8 @@ def setup_cmd(rest):
     if not cfg["roots"]:
         print("! 没有监视目录：请带 --watch D:/作品")
         return 2
-    panel_install(cfg["roots"])
+    if "--with-panel" in rest:
+        panel_install(cfg["roots"])
     from gk_inject import install as inject_install
     inject_install(cfg["roots"])
     from gk_supervisor import install as supervisor_install

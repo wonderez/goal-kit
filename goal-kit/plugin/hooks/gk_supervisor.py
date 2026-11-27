@@ -22,7 +22,6 @@ from gk_panel import _pythonw, log_error, startup_dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGETS = [
-    ("panel", "gk_panel.py", ["--auto"]),
     ("inject", "gk_inject.py", ["--daemon"]),
 ]
 PID = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-supervisor.pid")
@@ -117,7 +116,7 @@ def install():
     subprocess.Popen([pythonw, script], creationflags=0x08000000,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("已安装守护自启：%s" % _cmd_path())
-    print("已接管面板与注入器（旧的两个自启项已移除）")
+    print("已接管注入器（旧自启项已移除；底部窄条不再默认启动）")
     return 0
 
 

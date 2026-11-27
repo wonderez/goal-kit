@@ -222,7 +222,7 @@ def test_inject_payload(monkeypatch):
             "driver": "p", "active": 1}
     monkeypatch.setattr(gk_inject, "collect", lambda roots: fake)
     d = gk_inject.payload(["x"])
-    assert d["title"] == "目标 A" and d["left"] == 3 and d["items"][0]["done"] is True
+    assert d["title"] == "目标 A" and d["chip"] == "第 3 轮 · 2/5"
     monkeypatch.setattr(gk_inject, "collect", lambda roots: {"goals": [], "driver": None, "active": 0})
     assert gk_inject.payload(["x"])["total"] == 0
 

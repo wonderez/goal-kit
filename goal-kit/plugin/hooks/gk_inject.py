@@ -1,16 +1,12 @@
 # -*- coding: utf-8 -*-
-"""把目标进度嵌进 WorkBuddy 的输入框工具栏（CDP 运行时注入）。
+"""把目标进度嵌进 WorkBuddy 输入框工具栏（CDP 运行时注入，只读）。
 
-参考 WorkDaddy 的思路：不改进程、不改安装包，用本机调试端口连渲染进程，
-Runtime.evaluate 挂一个自己的 DOM 节点。这里只做只读展示，不碰宿主与其它插件的节点。
+只做一枚胶囊：`第 5 轮 · 7/7`。不做悬浮卡（明细在任务面板 / 账本里，避免重复）。
+只显示**当前会话所属项目**的 active 目标；项目判断不出来就隐藏，绝不回退到别的项目。
 
-  goalkit inject                # 注入并每 3 秒刷新
-  goalkit inject --once         # 注入一次就退出（调试）
-  goalkit inject --remove       # 移除注入的节点
-  goalkit inject --port 9222
-
-前置：WorkBuddy 以 --remote-debugging-port=9222 启动（WorkDaddy 启动器会带）。
-端口不在就报错退出，底部窄条仍然是兜底。
+  goalkit inject --install     # 自启（守护进程会拉起）
+  goalkit inject --remove      # 摘掉页面里的胶囊
+  goalkit inject --quit        # 结束常驻注入器
 """
 
 import argparse
@@ -21,11 +17,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from gk_cdp import CDP, CDPError
 import gk_view
-from gk_panel import collect, load_config, log_error
-
-CIRC = 37.699  # 2πr, r=6
+from gk_cdp import CDP
+from gk_panel import collect, load_config, save_config, log_error
 
 BOOT = r"""
 (() => {
@@ -44,21 +38,6 @@ BOOT = r"""
   .gks-track{fill:none;stroke:rgba(255,255,255,.18);stroke-width:2}
   .gks-arc{fill:none;stroke:#7cc4a4;stroke-width:2;stroke-linecap:round;
     stroke-dasharray:37.699;stroke-dashoffset:37.699;transition:stroke-dashoffset .4s}
-  .gks-pop{position:fixed;z-index:2147483000;width:388px;padding:10px 12px;border-radius:10px;
-    box-sizing:border-box;overflow:auto;
-    background:#1c1c20;border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 32px rgba(0,0,0,.45);
-    color:#e6e6ea;font:12px/1.5 -apple-system,"Microsoft YaHei UI",sans-serif;display:none}
-  .gks-pop h4{margin:0 0 4px;font-size:12px;font-weight:600;color:#f0f0f4;
-    white-space:normal;word-break:break-word}
-  .gks-pop .gks-meta{color:#8f8f98;font-size:11px;margin-bottom:8px}
-  .gks-pop ul{list-style:none;margin:0;padding:0;max-height:46vh;overflow:auto}
-  .gks-pop li{display:flex;gap:6px;padding:3px 0;color:#c9c9d1;min-width:0}
-  .gks-pop li .gks-t{flex:1;min-width:0;white-space:normal;word-break:break-word;line-height:1.45}
-  .gks-pop li .gks-mark{width:14px;flex:0 0 14px;color:#6f6f78;text-align:center}
-  .gks-pop li.done .gks-mark{color:#7cc4a4}
-  .gks-pop li.done .gks-t{color:#8b8b94;text-decoration:line-through}
-  .gks-pop .gks-sep{height:1px;background:rgba(255,255,255,.08);margin:8px 0}
-  .gks-pop .gks-warn{color:#e0a04a;font-size:11px;margin:0 0 6px}
   `;
   document.head.appendChild(style);
 
@@ -70,10 +49,6 @@ BOOT = r"""
     + '<circle class="gks-arc" cx="8" cy="8" r="6"></circle></svg></span>'
     + '<span class="gks-txt"></span>';
 
-  const pop = document.createElement('div');
-  pop.className = 'gks-pop';
-  document.body.appendChild(pop);
-
   const mount = () => {
     const left = document.querySelector('.cr-input-toolbar__left')
       || document.querySelector('.cr-input-toolbar');
@@ -83,68 +58,39 @@ BOOT = r"""
   const mo = new MutationObserver(() => { if (!document.getElementById(CHIP)) mount(); });
   mo.observe(document.body, { childList: true, subtree: true });
 
-  let data = null;
-  let hideTimer = 0;
-
-  const render = () => {
-    if (!data || !data.total) { el.style.display = 'none'; pop.style.display = 'none'; return; }
-    el.style.display = 'inline-flex';
-    el.querySelector('.gks-txt').textContent = data.chip || '';
-    const arc = el.querySelector('.gks-arc');
-    const ratio = Math.max(0, Math.min(1, data.checked / data.total));
-    arc.style.strokeDashoffset = String(37.699 * (1 - ratio));
-    arc.style.stroke = data.status === 'active' ? '#7cc4a4' : '#8a8a93';
-    el.title = '目标：' + data.title;
-  };
-
-  const showPop = () => {
-    if (!data) return;
-    const all = data.items || [];
-    const items = all.map(it =>
-      '<li class="' + (it.done ? 'done' : '') + '"><span class="gks-mark">'
-      + (it.done ? '✓' : '○') + '</span><span class="gks-t">' + it.t + '</span></li>').join('')
-      ;
-    pop.innerHTML = '<h4>' + data.title + '</h4>'
-      + '<div class="gks-meta">' + (data.meta || '') + '</div>'
-      + (data.warning ? '<div class="gks-warn">' + data.warning + '</div>' : '')
-      + '<ul>' + items + '</ul>'
-      + '<div class="gks-sep"></div>'
-      + '<div class="gks-meta" style="margin:0">下一步：' + data.next + '</div>';
-    pop.style.display = 'block';
-    const r = el.getBoundingClientRect();
-    pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 348)) + 'px';
-    // 锚在胶囊上方：用 bottom 定位，内容再高也只向上长，不会被窗口底边裁掉
-    pop.style.top = 'auto';
-    pop.style.bottom = (window.innerHeight - r.top + 8) + 'px';
-    pop.style.maxHeight = Math.max(160, r.top - 12) + 'px';
-  };
-  const hidePop = () => { pop.style.display = 'none'; };
-
-  el.addEventListener('mouseenter', () => { clearTimeout(hideTimer); showPop(); });
-  el.addEventListener('mouseleave', () => { hideTimer = setTimeout(hidePop, 150); });
-  pop.addEventListener('mouseenter', () => clearTimeout(hideTimer));
-  pop.addEventListener('mouseleave', hidePop);
-  window.addEventListener('scroll', hidePop, true);
-
   window.__gksProject = () => {
     try {
       const anchors = ['.cb-agent-card[class*="_selected"]', '[aria-current="true"]',
                        '.conversation-item--active', '.conversation-item [class*="selected"]'];
       let card = null;
-      for (const sel of anchors) { card = document.querySelector(sel); if (card) break; }
+      for (const sel of anchors) {
+        for (const c of document.querySelectorAll(sel)) {
+          if (c.closest('.collapsible-section')) { card = c; break; }
+        }
+        if (card) break;
+      }
       const sec = card && card.closest('.collapsible-section');
       if (!sec) return '';
       const h = sec.querySelector('[class*="header"],[class*="title"]') || sec.firstElementChild;
-      return ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
+      const name = ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
+      return name === '全部' ? '' : name;
     } catch (e) { return ''; }
   };
 
   window.__gksGoal = {
-    update(d) { data = d; render(); if (pop.style.display === 'block') showPop(); },
+    update(d) {
+      if (!d || !d.total) { el.style.display = 'none'; return; }
+      el.style.display = 'inline-flex';
+      el.querySelector('.gks-txt').textContent = d.chip || '';
+      const arc = el.querySelector('.gks-arc');
+      const ratio = Math.max(0, Math.min(1, d.checked / d.total));
+      arc.style.strokeDashoffset = String(37.699 * (1 - ratio));
+      arc.style.stroke = d.status === 'active' ? '#7cc4a4' : '#8a8a93';
+    },
     mount,
     remove() {
       mo.disconnect();
-      el.remove(); pop.remove();
+      el.remove();
       const s = document.getElementById('gks-goal-style'); if (s) s.remove();
       delete window.__gksGoal;
     }
@@ -161,17 +107,12 @@ def payload(roots):
         return {"total": 0}
     v = gk_view.view(g, snap.get("active", 1))
     return {
-        "title": v["title"], "chip": gk_view.chip_text(v), "meta": gk_view.meta_line(v),
-        "warning": gk_view.warning(v),
-        "used": v["round"], "max": v["max_rounds"],
-        "checked": v["checked"], "total": v["total"], "left": v["left"],
-        "status": v["state"], "evidence": v["evidence"], "next": v["next"],
-        "items": v["items"],
+        "title": v["title"], "chip": gk_view.chip_text(v), "status": v["state"],
+        "checked": v["checked"], "total": v["total"],
     }
 
 
 def _mutex_free():
-    """同名互斥体，防止起多个注入器互相抢着更新。"""
     if os.name != "nt":
         return True
     try:
@@ -212,11 +153,7 @@ def quit_inject(quiet=False):
     return 0
 
 
-_FIND_CACHE = {}
-
-
 def project_hint(c):
-    """当前会话所属项目（侧栏分组标题 = 目录名）；拿不到返回空串。"""
     try:
         return (c.eval("window.__gksProject ? window.__gksProject() : ''") or "").strip()
     except Exception:
@@ -224,7 +161,7 @@ def project_hint(c):
 
 
 def find_project(name, roots, depth=3):
-    """在监视根目录里按目录名找项目，最多往下 3 层。"""
+    """在监视根目录里按目录名找项目，最多往下 3 层；缓存 5 分钟。"""
     if not name:
         return None
     key = name.lower()
@@ -247,8 +184,11 @@ def find_project(name, roots, depth=3):
     return None
 
 
+_FIND_CACHE = {}
+
+
 def serve(port, roots, interval):
-    """常驻：所有 WorkBuddy 窗口各注入一份；端口没开就等，掉线重连。"""
+    """常驻：每个窗口一枚胶囊；切对话/切项目最多 2 秒跟上。"""
     try:
         with open(_pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
@@ -256,8 +196,8 @@ def serve(port, roots, interval):
         pass
     from gk_cdp import pages as list_pages
     sessions = {}
-    warned = set()
     while True:
+        enabled = bool(load_config()["inject"].get("enabled", True))
         try:
             ts = list_pages(port)
             ids = {t["id"] for t in ts}
@@ -273,25 +213,25 @@ def serve(port, roots, interval):
                     continue
                 c = CDP(port, target=t)
                 c.eval(BOOT)
-                sessions[t["id"]] = {"c": c}
+                sessions[t["id"]] = {"c": c, "name": "", "at": 0.0}
                 log_error("inject: attach %s" % t["id"][:8])
             for tid, s in list(sessions.items()):
                 c = s["c"]
                 try:
                     if not c.eval("!!window.__gksGoal"):
                         c.eval(BOOT)
+                    if not enabled:
+                        c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
+                        continue
                     name = project_hint(c)
                     if name:
-                        proj = find_project(name, roots)
-                        data = payload([proj] if proj else [])
-                        if not proj and tid not in warned:
-                            warned.add(tid)
-                            log_error("inject: project '%s' 不在监视目录内，隐藏" % name)
-                    else:
-                        data = payload(roots)
-                        if tid not in warned:
-                            warned.add(tid)
-                            log_error("inject: 找不到当前项目（窗口 %s），按全局显示" % tid[:8])
+                        s["name"], s["at"] = name, time.time()
+                    elif time.time() - s["at"] > 15:
+                        # 60 秒内拿不到项目就当"不知道"，宁可隐藏也不串台
+                        c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
+                        continue
+                    proj = find_project(s["name"], roots)
+                    data = payload([proj]) if proj else {"total": 0}
                     c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
                            % json.dumps(data, ensure_ascii=False))
                 except Exception as exc:
@@ -319,7 +259,7 @@ def run_once(port, roots):
     print(c.eval(BOOT))
     name = project_hint(c)
     proj = find_project(name, roots) if name else None
-    data = payload([proj] if proj else ([] if name else roots))
+    data = payload([proj]) if proj else {"total": 0}
     print(c.eval("window.__gksGoal.update(%s); 'ok'" % json.dumps(data, ensure_ascii=False)))
     c.close()
     return 0
@@ -343,7 +283,6 @@ def startup_cmd():
 
 
 def install(roots=None, spawn=True):
-    """写自启前确保有监视目录：显式给 --watch，或当前目录已有账本，或配置里已有 roots。"""
     cfg = load_config()
     if roots:
         cfg["roots"] = [os.path.abspath(r) for r in roots]
@@ -363,14 +302,22 @@ def install(roots=None, spawn=True):
     if not os.path.isfile(script):
         script = os.path.abspath(__file__)
     cmd = startup_cmd()
+    sup = os.path.join(os.path.dirname(cmd), "goalkit-supervisor.cmd")
     os.makedirs(os.path.dirname(cmd), exist_ok=True)
-    with open(cmd, "w", encoding="ascii", newline="\r\n") as f:
-        f.write('@echo off\r\nstart "" "%s" "%s" --daemon\r\n' % (exe, script))
-    print("监视目录：%s" % "、".join(load_config()["roots"]))
-    print("已写入开机自启：%s" % cmd)
+    if os.path.isfile(sup):
+        try:
+            os.remove(cmd)          # 已由守护接管，避免双入口
+        except OSError:
+            pass
+        print("监视目录：%s（自启由守护进程负责）" % "、".join(load_config()["roots"]))
+    else:
+        with open(cmd, "w", encoding="ascii", newline="\r\n") as f:
+            f.write('@echo off\r\nstart "" "%s" "%s" --daemon\r\n' % (exe, script))
+        print("监视目录：%s" % "、".join(load_config()["roots"]))
+        print("已写入开机自启：%s" % cmd)
     if spawn:
         import subprocess
-        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
+        flags = 0x08000000
         subprocess.Popen([exe, script, "--daemon"], creationflags=flags, close_fds=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("已拉起一个注入器（有 active 目标才显示胶囊）。")
@@ -379,27 +326,25 @@ def install(roots=None, spawn=True):
 
 def uninstall():
     quit_inject(quiet=True)
-    cmd = startup_cmd()
     try:
-        os.remove(cmd)
-        print("已删除自启：%s" % cmd)
+        os.remove(startup_cmd())
+        print("已删除自启")
     except OSError:
         print("没有自启项")
-    print("正在跑的注入器需手动结束（任务管理器 → pythonw），或等它随 WorkBuddy 重启。")
     return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="goalkit inject")
     ap.add_argument("--port", type=int, default=9222)
-    ap.add_argument("--interval", type=float, default=3.0)
-    ap.add_argument("--watch", action="append", default=[], help="额外扫描目录（可重复）")
-    ap.add_argument("--once", action="store_true", help="注入一次后退出")
-    ap.add_argument("--remove", action="store_true", help="移除注入的节点")
-    ap.add_argument("--daemon", action="store_true", help="常驻：掉线重连，等端口出现")
-    ap.add_argument("--install", action="store_true", help="写开机自启并立即拉起")
-    ap.add_argument("--uninstall", action="store_true", help="移除开机自启")
-    ap.add_argument("--quit", action="store_true", help="结束正在跑的注入器")
+    ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--watch", action="append", default=[])
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--remove", action="store_true")
+    ap.add_argument("--daemon", action="store_true")
+    ap.add_argument("--install", action="store_true")
+    ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--quit", action="store_true")
     args = ap.parse_args(argv)
 
     if args.quit:
@@ -407,9 +352,10 @@ def main(argv=None):
     if args.uninstall:
         return uninstall()
     if args.install:
-        return install([os.path.abspath(p) for p in args.watch] or None)
+        return install([os.path.abspath(p) for p in args.watch] or None, spawn=not args.daemon)
     if args.remove:
         return remove(args.port)
+
     roots = [os.getcwd()] + [os.path.abspath(p) for p in args.watch]
     for r in load_config().get("roots", []):
         if r not in roots:
