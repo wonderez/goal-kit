@@ -15,7 +15,7 @@ from gk_ledger import (DEFAULT_MAX, DEFAULT_NOPROG, DEFAULT_RETRY, accept_sectio
                        unchecked, verify_items)
 from gk_core import (AUTO_SECTION, build_reason, decide, find_goal_files, hook_commands,
                      is_user_scope_copy)
-from gk_ops import gate_file, gate_hash, run_gates, verify_file, verify_fresh
+from gk_ops import gate_file, gate_hash, run_gates, trusted, verify_file, verify_fresh
 from gk_state import (STATE_DIR, append_round_log, auto_note, load_cursor, load_state,
                       read_text, resolve_transcript, save_state, scan_transcript)
 
@@ -452,6 +452,8 @@ def check_mode(argv):
             stat = "结果有效：%d 过 %d 挂" % (len(res) - bad, bad)
         else:
             stat = "未运行或已过期（--run 会执行）"
+        if not trusted(ctx["path"], [it["cmd"] for it in ctx["verify"]], "verify"):
+            stat = "未授权（先跑 goalkit trust）"
         print("逐条验收  : %d 条带 verify（%s）" % (len(ctx["verify"]), stat))
     total = ctx["opened"] + ctx["checked"]
     if total:
@@ -468,6 +470,8 @@ def check_mode(argv):
     if "--run" in argv and ctx["verify"]:
         v_run = verify_fresh(dict(ctx, dry=False))
         print("\n== 逐条验收 ==")
+        if v_run.get("denied"):
+            print("未授权：先在本项目跑一次 goalkit trust（绑定当前命令集合）")
         for r in v_run["results"].values():
             print("%s  %-40s %4dms  rc=%d" % ("PASS" if r["rc"] == 0 else "FAIL",
                                               r["item"][:40], r["ms"], r["rc"]))
