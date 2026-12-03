@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import time
+import gk_consts
 from gk_log import swallow
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,16 +46,21 @@ def emit(payload):
 
 def remember_cwd(event):
     """记录本次 Stop 所在的真实目录；注入器用它判断"当前是哪个会话"。
-    只写 cwd 与时间戳，不碰对话内容；失败静默。"""
+
+    只认事件里显式带的 cwd——测试或后台调用没有 cwd 时不能写，
+    否则会把生产指针改成临时目录，胶囊随即隐藏（v1.22 实测踩到）。
+    唯一 tmp 名 + ensure_ascii：并发 Stop 不撞车，孤立代理字符也不会炸。
+    """
+    cwd = (event.get("cwd") or "").strip()
+    if not cwd:
+        return
     try:
-        cwd = (event.get("cwd") or os.getcwd() or "").strip()
-        if not cwd:
-            return
-        path = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-current.json")
+        cwd = cwd.encode("utf-8", "replace").decode("utf-8")
+        path = os.path.join(gk_consts.home(), "goalkit-current.json")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
+        tmp = path + ".%d.tmp" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cwd": os.path.normpath(cwd), "ts": time.time()}, f, ensure_ascii=False)
+            json.dump({"cwd": os.path.normpath(cwd), "ts": time.time()}, f, ensure_ascii=True)
         os.replace(tmp, path)
     except Exception as _e:
         swallow("goal_gate:59", _e)

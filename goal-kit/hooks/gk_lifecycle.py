@@ -13,9 +13,10 @@ import subprocess
 import sys
 import time
 from ctypes import wintypes
+import gk_consts
 from gk_log import swallow
 
-HOME = os.path.join(os.path.expanduser("~"), ".workbuddy")
+HOME = gk_consts.home()
 _K32 = ctypes.windll.kernel32 if os.name == "nt" else None
 if _K32 is not None:
     # 64 位下 HANDLE 不能截成 int；GetProcessTimes 四个指针都必须给，否则写 NULL 崩溃
@@ -67,9 +68,9 @@ def write_pid(name, script=""):
         os.makedirs(HOME, exist_ok=True)
         data = {"pid": os.getpid(), "ct": _creation_time(os.getpid()), "script": script,
                 "ts": time.time()}
-        tmp = pid_path(name) + ".tmp"
+        tmp = pid_path(name) + ".%d.tmp" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+            json.dump(data, f, ensure_ascii=True)
         os.replace(tmp, pid_path(name))
     except Exception as _e:
         swallow("gk_lifecycle:74", _e)
@@ -126,9 +127,15 @@ def stop(name, tree=False):
 def write_startup(name, exe, script, *extra):
     os.makedirs(startup_dir(), exist_ok=True)
     path = os.path.join(startup_dir(), "goalkit-%s.cmd" % name)
-    with open(path, "w", encoding="ascii", newline="\r\n") as f:
-        f.write('@echo off\r\nstart "" "%s" "%s"%s\r\n'
-                % (exe, script, "".join(' ' + a for a in extra)))
+    line = ('@echo off\r\nstart "" "%s" "%s"%s\r\n'
+            % (exe, script, "".join(' ' + a for a in extra)))
+    try:
+        data = line.encode("ascii")
+    except UnicodeEncodeError:
+        # 路径含中文时 ascii 会炸；退回系统代码页，至少让 cmd 能读
+        data = line.encode("mbcs", "replace")
+    with open(path, "wb") as f:
+        f.write(data)
     return path
 
 

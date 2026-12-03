@@ -308,6 +308,7 @@ def test_sessions_resolve(tmp_path, monkeypatch):
     proj = tmp_path / "projA"
     proj.mkdir(parents=True)
     _session_file(home, "slug", "s1", "会话 A", proj)
+    monkeypatch.setenv("GOALKIT_PROJECTS", str(home / ".workbuddy" / "projects"))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     gk_sessions._CACHE.update({"at": 0.0, "files": {}})
@@ -323,6 +324,7 @@ def test_sessions_disambiguate_by_project(tmp_path, monkeypatch):
     a.mkdir(); b.mkdir()
     _session_file(home, "s1", "one", "同名会话", a)
     _session_file(home, "s2", "two", "同名会话", b)
+    monkeypatch.setenv("GOALKIT_PROJECTS", str(home / ".workbuddy" / "projects"))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     gk_sessions._CACHE.update({"at": 0.0, "files": {}})
@@ -332,12 +334,21 @@ def test_sessions_disambiguate_by_project(tmp_path, monkeypatch):
 
 def test_remember_cwd(tmp_path, monkeypatch):
     import goal_gate
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("GOALKIT_HOME", str(tmp_path / ".workbuddy"))
     goal_gate.remember_cwd({"cwd": "D:/demo/proj"})
     p = tmp_path / ".workbuddy" / "goalkit-current.json"
     d = json.loads(p.read_text(encoding="utf-8"))
     assert d["cwd"].replace("\\", "/").endswith("demo/proj") and d["ts"] > 0
+
+
+def test_remember_cwd_skips_missing(tmp_path, monkeypatch):
+    """事件里没有 cwd 时绝不写指针（否则测试/后台调用会把生产指针改坏）。"""
+    import goal_gate
+    home = tmp_path / ".workbuddy"
+    monkeypatch.setenv("GOALKIT_HOME", str(home))
+    goal_gate.remember_cwd({})
+    goal_gate.remember_cwd({"cwd": "   "})
+    assert not (home / "goalkit-current.json").exists()
 
 
 def test_resolve_prefers_pointer(tmp_path, monkeypatch):
@@ -427,3 +438,14 @@ def test_inject_js_is_escaped_and_valid():
     if node:
         r = subprocess.run([node, "--check", "hooks/inject.js"], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+
+
+def test_write_startup_crlf(tmp_path, monkeypatch):
+    """自启 .cmd 只能是 CRLF，不能出现 \r\r\n（cmd 会把多余回车带进命令）。"""
+    import gk_lifecycle as lc
+    monkeypatch.setattr(lc, "startup_dir", lambda: str(tmp_path))
+    p = lc.write_startup("demo", "C:/py/pythonw.exe", "C:/a/gk.py")
+    b = open(p, "rb").read()
+    assert b.count(b"\r\n") == 2
+    assert b"\r\r\n" not in b
+    assert b.startswith(b"@echo off\r\n")

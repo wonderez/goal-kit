@@ -25,6 +25,7 @@ USAGE = """goalkit <command>
   status      一屏看清进度（只读）
   check       干跑：会怎么判（不写盘）
   run         跑「## 验收命令」并记录结果
+  trust       授权本账本的 verify / 验收命令（改命令后需重跑）
   doctor      体检：注册 / 解释器 / 触发记录
   live        doctor + 实时对账
   install     透传给 install.py（可带 --scope / --dir / --dry-run）
@@ -303,6 +304,36 @@ def teardown_cmd():
     return 0
 
 
+def trust_cmd(rest):
+    """授权当前账本的 verify / 验收命令（按命令集合哈希；改命令后需重跑）。"""
+    sys.path.insert(0, HERE)
+    from gk_core import decide, find_goal_files
+    from gk_ops import allow_commands, gate_hash, verify_commands, write_trust
+
+    goal = ""
+    if "--goal" in rest:
+        i = rest.index("--goal")
+        if i + 1 < len(rest):
+            goal = rest[i + 1]
+    files = [os.path.abspath(goal)] if goal else find_goal_files({})
+    if not files:
+        print("没有账本。先 /goal <目标>，或在该目录放一个 GOAL.md")
+        return 1
+    for p in files:
+        ctx = decide(p, "--trust", {}, dry=True)
+        if not ctx:
+            print("%s：读不到账本，跳过" % p)
+            continue
+        v, g = verify_commands(ctx), allow_commands(ctx)
+        if not (v or g):
+            print("%s：没有 verify / 验收命令，无需授权" % p)
+            continue
+        write_trust(p, v, g)
+        print("%s：已授权 verify %d 条 / 验收命令 %d 条（verify=%s，gate=%s）"
+              % (p, len(v), len(g), gate_hash(v), gate_hash(g)))
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ("help", "-h", "--help"):
@@ -345,6 +376,9 @@ def main():
         sys.path.insert(0, HERE)
         from gk_archive import archive_cmd
         return archive_cmd(rest)
+
+    if cmd == "trust":
+        return trust_cmd(rest)
 
     if cmd == "doctor":
         args = ["--doctor"] + (["--live"] if "live" in rest else [])

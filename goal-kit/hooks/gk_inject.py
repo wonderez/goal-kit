@@ -51,6 +51,8 @@ def payload(roots):
 
 
 _LOCK = {"f": None}
+_WAIT = {"at": 0.0}
+EXIT_ALREADY = 17      # 已有一个注入器持锁；守护据此判断"健康"而不是"崩溃"
 
 
 def _acquire_lock():
@@ -205,7 +207,10 @@ def serve(port, roots, interval):
                         continue
                     ctx = context(c)
                     cwd, src = resolve_dir(ctx, roots)
-                    if not cwd and s["path"] and time.time() - s["at"] < gk_consts.MEMORY_S:
+                    if src == "stale":
+                        # 指针过期 = 最近没有任何一轮在跑，侧栏选中不可信：清掉记忆，直接隐藏
+                        s["path"], s["src"] = "", "stale"
+                    elif not cwd and s["path"] and time.time() - s["at"] < gk_consts.MEMORY_S:
                         cwd, src = s["path"], "memory"
                     if not cwd:
                         c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
@@ -224,7 +229,10 @@ def serve(port, roots, interval):
                         swallow("gk_inject:223", _e)
                     sessions.pop(tid, None)
         except Exception as exc:
-            log_error("inject: waiting (%s)" % exc)
+            # 掉线期间每 7 s 一次太吵：同一类错误 5 分钟内只记一行
+            if time.time() - _WAIT["at"] > gk_consts.WAIT_LOG_S:
+                log_error("inject: waiting (%s)" % exc)
+                _WAIT["at"] = time.time()
             for s in sessions.values():
                 try:
                     s["c"].close()
@@ -287,8 +295,13 @@ def install(roots=None, spawn=True):
             pass
         print("监视目录：%s（自启由守护进程负责）" % "、".join(load_config()["roots"]))
     else:
-        with open(cmd, "w", encoding="ascii", newline="\r\n") as f:
-            f.write('@echo off\r\nstart "" "%s" "%s" --daemon\r\n' % (exe, script))
+        line = '@echo off\r\nstart "" "%s" "%s" --daemon\r\n' % (exe, script)
+        try:
+            data = line.encode("ascii")
+        except UnicodeEncodeError:
+            data = line.encode("mbcs", "replace")
+        with open(cmd, "wb") as f:
+            f.write(data)
         print("监视目录：%s" % "、".join(load_config()["roots"]))
         print("已写入开机自启：%s" % cmd)
     if spawn:
@@ -340,7 +353,7 @@ def main(argv=None):
         return run_once(args.port, roots)
     if not _acquire_lock():
         print("已有一个注入器在跑")
-        return 0
+        return EXIT_ALREADY
     serve(args.port, roots, max(1.0, args.interval))
 
 

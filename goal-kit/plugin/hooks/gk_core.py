@@ -20,7 +20,7 @@ from gk_state import (STATE_DIR, append_round_log, auto_note, collect_events, lo
 
 AUTO_SECTION = "自动记录"
 SEARCH_UP = 4
-HOOK_BUDGET = 20      # Stop 钩子内给 verify / 门禁的总预算（秒），必须小于宿主 timeout
+HOOK_BUDGET = 45      # Stop 钩子内给 verify / 门禁的总预算（秒），必须小于宿主 timeout(60)
 MAX_SEEN = 400
 
 def allow():
@@ -67,6 +67,7 @@ def round_record(ctx, kind):
     fresh = ctx.get("fresh") or []
     return {"at": int(time.time()), "session": ctx.get("sid", ""),
             "goal": os.path.basename(ctx["path"]), "round": ctx["used"], "kind": kind,
+            "why": (ctx.get("why") or "")[:160],
             "stall": ctx.get("stall", 0), "streak": ctx.get("streak", 0), "n_actions": len(fresh),
             "writes": [a[2:] for a in fresh if a.startswith("w:")][:10],
             "reads": [a[2:] for a in fresh if a.startswith("r:")][:10],
@@ -253,12 +254,21 @@ def decide(path, sid, event, dry=False):
     if ctx["opened"] == 0 and not ctx["lacking"]:
         if ctx["verify"]:
             vrec = verify_fresh(ctx, None if dry else HOOK_BUDGET)
-            fails = [r for r in vrec.get("results", {}).values() if r.get("rc") != 0]
+            rows = list((vrec.get("results") or {}).values())
+            fails = [r for r in rows if r.get("rc") not in (0, 124)]
+            pending = [r for r in rows if r.get("rc") == 124]
             if not vrec.get("ok") or vrec.get("stale"):
                 ctx["verify_block"] = vrec
                 ctx["verdict"] = "block"
-                ctx["why"] = ("逐条验收未通过（%d 条失败）" % len(fails)) if fails \
-                    else "逐条验收未运行或结果已过期"
+                if vrec.get("denied"):
+                    ctx["why"] = "逐条验收未授权：先在本项目跑一次 `goalkit trust`（改命令后需重跑）"
+                elif vrec.get("incomplete") or pending:
+                    ctx["why"] = ("逐条验收未跑完（%d 条超预算）：先跑 `goalkit run` 把结果落盘"
+                                  % max(len(pending), 1))
+                elif fails:
+                    ctx["why"] = "逐条验收未通过（%d 条失败）" % len(fails)
+                else:
+                    ctx["why"] = "逐条验收未运行或结果已过期"
                 return ctx
         cmds = gate_commands(body)
         if ctx["gate_required"] and cmds:
@@ -317,6 +327,13 @@ def build_reason(ctx, round_no=None):
     if ctx.get("verify_block"):
         rec = ctx["verify_block"]
         res = rec.get("results") or {}
+        if rec.get("denied"):
+            return ("逐条验收未授权：本项目还没信任这组命令。确认账本可信后跑一次 "
+                    "`goalkit trust`（只授权当前这批命令；改了 verify 要重跑）。")
+        if rec.get("incomplete"):
+            pend = [r for r in res.values() if r.get("rc") == 124]
+            return ("逐条验收没跑完（%d 条超预算）：先跑 `goalkit run` 把结果落盘，"
+                    "之后的 Stop 直接复用，不会重复执行。" % max(len(pend), 1))
         fails = [r for r in res.values() if r.get("rc") != 0]
         if fails:
             return ("逐条验收未通过 %d/%d 条：%s。先修复对应产物或 verify 命令；"

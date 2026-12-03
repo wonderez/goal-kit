@@ -6,7 +6,7 @@ import time
 
 import gk_consts
 
-PATH = os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-panel.log")
+PATH = os.path.join(gk_consts.home(), "goalkit-panel.log")
 _ONCE = {}
 
 

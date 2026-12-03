@@ -33,6 +33,9 @@ CASES = [
     "case_auto_keep", "case_check", "case_baseline", "case_cursor_shared", "case_multi_section",
     "case_archive_subsection", "case_evidence_empty_partial", "case_close_verify",
     "case_allow_log", "case_doctor_state_files", "case_archive_merge", "case_sysmsg_title", "case_task_hint", "case_panel_once",
+    "case_sessions_cache", "case_pointer_guard", "case_pointer_stale", "case_trust_gate",
+    "case_round_total", "case_rounds_why", "case_doctor_warn", "case_ops_budget",
+    "case_supervisor_exit",
 ]
 
 

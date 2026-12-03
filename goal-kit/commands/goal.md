@@ -89,3 +89,6 @@ frontmatter 补齐：`goal` / `status: active` / `max_rounds`（默认 50）/ `u
 `## 证据` 只记已拿到的凭证；没证据不勾选。全勾选且证据对得上时，**钩子会写 `status: done` 并标
 `closed_by: hook`**；你手写 done 会被 `strict_close` 按证据重判，不通过就退回 active。
 卡住写 `status: blocked`，并在 `## 备注` 写清缺什么——这是给人看的解锁说明。
+
+账本里有 `verify:` 或「## 验收命令」时，第一次收口前提醒用户跑一次 `goalkit trust`
+（钩子不会执行没授权过的命令；授权绑定当前命令集合，改了要重跑）。

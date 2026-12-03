@@ -29,11 +29,14 @@ _CACHE = {"at": 0.0, "files": {}, "index": {}}
 
 
 def _projects_dir():
-    return os.path.join(os.path.expanduser("~"), ".workbuddy", "projects")
+    # 会话记录始终在真实的 ~/.workbuddy/projects；GOALKIT_HOME 只隔离我们自己的产物
+    real = os.environ.get("GOALKIT_PROJECTS") or os.path.join(
+        os.path.expanduser("~"), ".workbuddy", "projects")
+    return real
 
 
 def _disk_cache():
-    return os.path.join(os.path.expanduser("~"), ".workbuddy", "goalkit-sessions.json")
+    return os.path.join(gk_consts.home(), "goalkit-sessions.json")
 
 
 def _read_chunk(path, limit, tail):
@@ -92,19 +95,38 @@ def _load_disk():
             raw = json.load(f)
         for p, (mt, title, cwd) in raw.items():
             _CACHE["files"][p] = (float(mt), (title, cwd))
+    except FileNotFoundError:
+        pass
     except Exception as _e:
         swallow("gk_sessions:95", _e)
 
 
 def _save_disk():
+    """落盘：跳过解析失败的会话（None），唯一 tmp，代理字符也不能炸。
+
+    旧版在推导式里 `for p, (mt, (t, c))` 解包 None，只要有一个会话没 title/cwd 就 TypeError，
+    被 swallow 后缓存永远写不出去（冷扫 21 s 每次重来）。
+    """
+    tmp = _disk_cache() + ".%d.tmp" % os.getpid()
     try:
         os.makedirs(os.path.dirname(_disk_cache()), exist_ok=True)
-        tmp = _disk_cache() + ".tmp"
+        out = {}
+        for p, (mt, parsed) in _CACHE["files"].items():
+            if not parsed:
+                continue
+            title, cwd = parsed
+            if title and cwd:
+                out[p] = [mt, title, cwd]
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({p: [mt, t, c] for p, (mt, (t, c)) in _CACHE["files"].items()
-                       if _CACHE["files"][p][1]}, f, ensure_ascii=False)
+            json.dump(out, f, ensure_ascii=True)   # 机器读，转义比原字符安全
         os.replace(tmp, _disk_cache())
+        _CACHE["dirty"] = False
     except Exception as _e:
+        _CACHE["dirty"] = True        # 下次扫描再试，不要永远放弃
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         swallow("gk_sessions:107", _e)
 
 
@@ -152,7 +174,7 @@ def _scan(force=False):
             index.setdefault(title, []).append((cwd, mt))
     _CACHE["index"] = index
     _CACHE["at"] = now
-    if changed:
+    if changed or _CACHE.get("dirty"):
         _save_disk()
     return index
 

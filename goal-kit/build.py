@@ -45,12 +45,44 @@ def collect(root):
             yield path, os.path.relpath(path, os.path.dirname(root))
 
 
+def sync_plugin():
+    """把 hooks/ 的代码镜像到 plugin/hooks/，避免分发包里是旧代码。
+
+    只覆盖同名文件；plugin/hooks/hooks.json 是插件专有的，不动。
+    """
+    src = os.path.join(HERE, "hooks")
+    dst = os.path.join(HERE, "plugin", "hooks")
+    os.makedirs(dst, exist_ok=True)
+    n = 0
+    for name in sorted(os.listdir(src)):
+        if not (name.endswith(".py") or name.endswith(".js")):
+            continue
+        a, b = os.path.join(src, name), os.path.join(dst, name)
+        data = open(a, "rb").read()
+        if os.path.isfile(b) and open(b, "rb").read() == data:
+            continue
+        with open(b, "wb") as f:
+            f.write(data)
+        n += 1
+    for rel in ("commands/goal.md", "skills/goal/SKILL.md"):
+        a, b = os.path.join(HERE, rel), os.path.join(HERE, "plugin", rel)
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        data = open(a, "rb").read()
+        if not (os.path.isfile(b) and open(b, "rb").read() == data):
+            with open(b, "wb") as f:
+                f.write(data)
+            n += 1
+    print("plugin  : 同步 %d 个文件" % n)
+    return n
+
+
 def main():
     out = os.path.join(os.path.dirname(HERE), "goal-kit.zip")
     if "--out" in sys.argv:
         i = sys.argv.index("--out")
         if i + 1 < len(sys.argv):
             out = sys.argv[i + 1]
+    sync_plugin()
     ver = version()
     files = list(collect(HERE))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)

@@ -31,6 +31,8 @@ def _script():
 TARGETS = [
     ("inject", "gk_inject.py", ["--daemon"]),
 ]
+EXIT_ALREADY = 17      # 注入器撞锁时的退出码，见 gk_inject.EXIT_ALREADY
+MAX_BACKOFF = 60       # 连续崩溃/撞锁的最大退避秒数
 _LOCK = {"f": None}
 _ERR = {}
 
@@ -78,22 +80,35 @@ def run():
     lc.write_pid("supervisor", "gk_supervisor.py")
     log_error("supervisor: start pid=%d" % os.getpid())
     procs = {}
-    last_start = {}
-    flags = 0x08000000  # CREATE_NO_WINDOW
+    fails = {}
     try:
         while True:
             for name, _script, _args in TARGETS:
                 p = procs.get(name)
                 if p is not None and p.poll() is None:
+                    fails[name] = 0
                     continue
                 if p is not None:
-                    log_error("supervisor: %s exited code=%s，准备重启" % (name, p.returncode))
-                    if time.time() - last_start.get(name, 0) < 5:
-                        time.sleep(8)          # 连续秒退就慢一点
+                    code = p.returncode
+                    if code == EXIT_ALREADY:
+                        # 另一个实例正持锁（多半是上个守护被杀后遗留的孤儿）：
+                        # 这不是崩溃，5 s 一次重拉只会刷日志、白耗 CPU
+                        log_error("supervisor: %s 已在运行（另一实例持锁），%d s 后再看"
+                                  % (name, MAX_BACKOFF))
+                        procs[name] = None
+                        time.sleep(MAX_BACKOFF)
+                        continue
+                    fails[name] = fails.get(name, 0) + 1
+                    delay = min(MAX_BACKOFF, 5 * 2 ** min(fails[name] - 1, 4))
+                    log_error("supervisor: %s exited code=%s（连续 %d 次），%d s 后重启"
+                              % (name, code, fails[name], delay))
+                    if fails[name] >= 3:
+                        log_error("supervisor: %s 连续秒退，疑似双开或依赖缺失；看 %s"
+                                  % (name, _err_path(name)))
+                    time.sleep(delay)
                 try:
                     err = _err_handle(name)
                     procs[name] = _spawn(_child(name), err)
-                    last_start[name] = time.time()
                     log_error("supervisor: %s -> pid=%d" % (name, procs[name].pid))
                 except Exception as exc:
                     swallow("supervisor.spawn", exc)

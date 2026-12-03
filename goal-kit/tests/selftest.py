@@ -21,6 +21,17 @@ PY = sys.executable
 
 FAILED = []
 
+# 隔离：指针 / 日志 / 锁 / 会话缓存全部落到临时 HOME。
+# 不隔离的话，跑一次自测就会把 goalkit-current.json 写成临时目录，
+# 注入器随即判定"指针指向已删除目录"并隐藏胶囊（v1.22 实测踩到）。
+HOME_TMP = tempfile.mkdtemp(prefix="goal-home-")
+PROJ_TMP = tempfile.mkdtemp(prefix="goal-projects-")
+os.environ["GOALKIT_HOME"] = HOME_TMP
+os.environ["GOALKIT_PROJECTS"] = PROJ_TMP
+# 连 ~ 也指到临时目录：任何没显式隔离的子进程都碰不到真实的 .bashrc / settings
+os.environ["HOME"] = HOME_TMP
+os.environ["USERPROFILE"] = HOME_TMP
+
 
 def check(name, cond, detail=""):
     if cond:
@@ -82,6 +93,13 @@ def stop(folder, sid=None, transcript=None):
         except Exception:
             blocked = False
     return blocked, out
+
+
+def trust_goal(folder):
+    """授权账本里的 verify / 验收命令（等价于用户跑 goalkit trust）。"""
+    cli = os.path.join(KIT, "hooks", "gk_cli.py")
+    return subprocess.run([PY, cli, "trust", "--goal", os.path.join(folder, "GOAL.md")],
+                          capture_output=True, text=True, cwd=folder, encoding="utf-8")
 
 
 def add_bullet(folder, text):
@@ -764,6 +782,7 @@ def case_gate_cmd():
             "（可选：`- pytest -q` 一行一条，`--check --run` 会依次执行；`gate_required: true` 时全绿才算完成。）",
             "- python3 -c \"print('ok')\"")
         open(path, "w", encoding="utf-8", newline="\n").write(content)
+        trust_goal(d)
         p = subprocess.run([PY, GATE, "--check", "--run", "--goal", path],
                            capture_output=True, text=True, cwd=d, encoding="utf-8")
         check("验收命令：通过时退出 0", p.returncode == 0, p.stdout[-200:])
@@ -774,6 +793,7 @@ def case_gate_cmd():
         content = content.replace("- python3 -c \"print('ok')\"",
                                   "- python3 -c \"import sys; sys.exit(7)\"")
         open(path, "w", encoding="utf-8", newline="\n").write(content)
+        trust_goal(d)
         p2 = subprocess.run([PY, GATE, "--check", "--run", "--goal", path],
                             capture_output=True, text=True, cwd=d, encoding="utf-8")
         check("验收命令：失败时退出 1", p2.returncode == 1, p2.stdout[-200:])
@@ -797,6 +817,7 @@ def case_gate_required():
         for _ in range(3):
             add_bullet(d, "`pytest -q` 12 passed；`dist/app.js` 182 KB")
 
+        trust_goal(d)
         blocked, out = stop(d)
         check("验收门：未跑命令被拦", blocked is True and "验收命令" in out, out[:160])
 
@@ -1046,6 +1067,7 @@ def case_gate_fp():
         open(path, "w", encoding="utf-8", newline="\n").write(content)
         for _ in range(3):
             add_bullet(d, "`pytest -q` 12 passed；`dist/app.js` 182 KB")
+        trust_goal(d)
         subprocess.run([PY, GATE, "--check", "--run", "--goal", path], capture_output=True,
                        text=True, cwd=d, encoding="utf-8")
         blocked, _ = stop(d)
@@ -1353,6 +1375,7 @@ def case_item_verify():
         add_evidence(d, 1)
         add_evidence(d, 2)
         add_evidence(d, 3)
+        trust_goal(d)
 
         blocked, out = stop(d)
         check("逐条验收：失败项拦收口", blocked and "逐条验收未通过" in out, out[:300])
@@ -1362,6 +1385,7 @@ def case_item_verify():
 
         s2 = open(path, encoding="utf-8").read().replace("产物 B verify: exit 1", "产物 B verify: exit 0")
         open(path, "w", encoding="utf-8", newline="\n").write(s2)
+        trust_goal(d)
         blocked, out = stop(d)
         text = read_goal(d)
         check("逐条验收：全过才收口", "status: done" in text, text[:150])
@@ -1702,6 +1726,195 @@ def case_archive_merge():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ---------- v1.23：运行记录审查后的回归 ----------
+
+def case_sessions_cache():
+    """会话索引缓存：有解析失败的会话也要能落盘，二次扫描走缓存。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import gk_sessions as g
+    d = tempfile.mkdtemp(prefix="goal-sc-")
+    old = os.environ.get("GOALKIT_PROJECTS")
+    try:
+        proj = os.path.join(d, "projects", "slug")
+        os.makedirs(proj)
+        with open(os.path.join(proj, "a.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"aiTitle": "标题A", "cwd": d}, ensure_ascii=False) + "\n")
+        with open(os.path.join(proj, "b.jsonl"), "w", encoding="utf-8") as f:
+            f.write('{"type": "summary"}\n')          # 没有 aiTitle/cwd → 解析成 None
+        os.environ["GOALKIT_PROJECTS"] = os.path.join(d, "projects")
+        g._CACHE["files"].clear()
+        g._CACHE["index"] = {}
+        g._CACHE["at"] = 0.0
+        g._CACHE.pop("dirty", None)
+        n = g.index_size()
+        cache = os.path.join(HOME_TMP, "goalkit-sessions.json")
+        ok_file = os.path.isfile(cache)
+        raw = json.load(open(cache, encoding="utf-8")) if ok_file else {}
+        check("会话缓存：含 None 也能落盘", ok_file, cache)
+        check("会话缓存：只收有标题的", n == 1 and len(raw) == 1, (n, raw))
+        leftovers = [x for x in os.listdir(HOME_TMP) if x.startswith("goalkit-sessions.json.")]
+        check("会话缓存：不留 tmp", not leftovers, leftovers)
+        g._CACHE["files"].clear()
+        g._CACHE["at"] = 0.0
+        t0 = time.perf_counter()
+        n2 = g.index_size()
+        dt = time.perf_counter() - t0
+        check("会话缓存：二次扫描命中缓存", n2 == 1 and dt < 1.5, "%.2fs" % dt)
+    finally:
+        if old is None:
+            os.environ.pop("GOALKIT_PROJECTS", None)
+        else:
+            os.environ["GOALKIT_PROJECTS"] = old
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def case_pointer_guard():
+    """指针：事件没 cwd 时绝不写；孤立代理字符也不能让写入失败。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import goal_gate
+    ptr = os.path.join(HOME_TMP, "goalkit-current.json")
+    if os.path.isfile(ptr):
+        os.remove(ptr)
+    d = tempfile.mkdtemp(prefix="goal-pg-")
+    try:
+        make_goal(d)
+        stop(d)                                  # Stop 事件里没有 cwd
+        check("指针：无 cwd 不写", not os.path.isfile(ptr))
+        goal_gate.remember_cwd({"cwd": "D:\\a" + chr(0xdcb5) + "b"})
+        ok = os.path.isfile(ptr)
+        data = json.load(open(ptr, encoding="utf-8")) if ok else {}
+        check("指针：代理字符也能写", ok and str(data.get("cwd", "")).startswith("D:"), str(data)[:120])
+        check("指针：写进隔离 HOME", os.path.dirname(ptr) == HOME_TMP)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def case_pointer_stale():
+    """指针过期 → 判 stale（注入器据此隐藏，而不是拿旧目录继续显示）。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import gk_inject
+    ptr = os.path.join(HOME_TMP, "goalkit-current.json")
+    try:
+        with open(ptr, "w", encoding="utf-8") as f:
+            json.dump({"cwd": HOME_TMP, "ts": time.time() - 3600}, f)
+        cwd, stale = gk_inject.pointer_state()
+        check("过期指针：判 stale", cwd is None and stale is True, (cwd, stale))
+        with open(ptr, "w", encoding="utf-8") as f:
+            json.dump({"cwd": HOME_TMP, "ts": time.time()}, f)
+        cwd, stale = gk_inject.pointer_state()
+        check("新鲜指针：可用", cwd == os.path.normpath(HOME_TMP) and stale is False, (cwd, stale))
+    finally:
+        if os.path.isfile(ptr):
+            os.remove(ptr)
+
+
+def case_trust_gate():
+    """信任门：没授权不执行 verify；goalkit trust 之后才跑。"""
+    d = tempfile.mkdtemp(prefix="goal-tg-")
+    try:
+        path = make_goal(d)
+        s = open(path, encoding="utf-8").read()
+        s = s.replace("- [ ] 验收项 1：例如 `pytest -q` 退出码 0",
+                      "- [x] 验收项 1：产物 A verify: exit 0")
+        s = s.replace("- [ ] 验收项 2", "- [x] 验收项 2：产物 B")
+        s = s.replace("- [ ] 验收项 3", "- [x] 验收项 3：产物 C")
+        open(path, "w", encoding="utf-8", newline="\n").write(s)
+        add_evidence(d, 1)
+        add_evidence(d, 2)
+        add_evidence(d, 3)
+
+        blocked, out = stop(d)
+        check("信任门：未授权先拦", blocked is True and "未授权" in out, out[:200])
+        check("信任门：不执行命令",
+              not os.path.isfile(os.path.join(d, ".goal-state", "verify.json")))
+        r = trust_goal(d)
+        check("信任门：trust 成功", r.returncode == 0 and "已授权" in r.stdout, r.stdout[:200])
+        blocked, out = stop(d)
+        check("信任门：授权后正常收口", blocked is False, out[:200])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def case_round_total():
+    """展示层用累计轮次：新会话不会把第 61 轮显示成第 1 轮。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import gk_view
+    v = gk_view.view({"goal": "x", "status": "active", "used": 2, "total_used": 61,
+                      "max_rounds": 400, "opened": 1, "checked": 3, "total": 4, "evidence": 5})
+    check("轮次：胶囊取累计", gk_view.chip_text(v) == "第 61 轮 · 3/4", gk_view.chip_text(v))
+    check("轮次：meta 标累计", "累计 61 轮" in gk_view.meta_line(v), gk_view.meta_line(v))
+
+
+def case_rounds_why():
+    """轮次日志：block 也要写原因，否则排障分不清哪个闸门拦的。"""
+    d = tempfile.mkdtemp(prefix="goal-rw-")
+    try:
+        path = make_goal(d)
+        s = open(path, encoding="utf-8").read()
+        s = s.replace("## 验收项", "## 验收项（旧）\n\n- [x] 旧项\n\n## 验收项", 1)
+        open(path, "w", encoding="utf-8", newline="\n").write(s)
+        blocked, out = stop(d)
+        rlog = os.path.join(d, ".goal-state", "rounds.jsonl")
+        rows = [json.loads(l) for l in open(rlog, encoding="utf-8") if l.strip()] if os.path.isfile(rlog) else []
+        last = rows[-1] if rows else {}
+        check("轮次日志：block 也记原因", blocked is True and bool(last.get("why")), last)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def case_doctor_warn():
+    """体检：有 ⚠ 时不再说“全部通过”，但告警本身不影响退出码。"""
+    d = tempfile.mkdtemp(prefix="goal-dw-")
+    home = os.path.join(HOME_TMP, ".workbuddy")
+    os.makedirs(home, exist_ok=True)
+    settings = os.path.join(home, "settings.json")
+    made = not os.path.isfile(settings)
+    if made:
+        with open(settings, "w", encoding="utf-8") as f:
+            json.dump({"hooks": {"Stop": [{"hooks": [{
+                "type": "command", "command": '"%s" "%s"' % (PY, GATE), "timeout": 60}]}]}}, f)
+    try:
+        make_goal(d, checked=True)
+        path = os.path.join(d, "GOAL.md")
+        big = "\n".join("- 证据行 %d：%s" % (i, "x" * 90) for i in range(400))
+        s = open(path, encoding="utf-8").read()
+        # 填进已有的「## 证据」段（不要新起一段，否则 section() 只读第一段）
+        s = s.replace("## 证据\n", "## 证据\n\n" + big + "\n", 1)
+        open(path, "w", encoding="utf-8", newline="\n").write(s)
+        r = subprocess.run([PY, GATE, "--doctor", "--goal", path], capture_output=True,
+                           text=True, cwd=d, encoding="utf-8")
+        check("体检：体积告警指出最大段落", "账本体积" in r.stdout and "最大段落" in r.stdout,
+              r.stdout[-300:])
+        check("体检：有告警不说全部通过", "告警" in r.stdout and "全部通过" not in r.stdout,
+              r.stdout[-200:])
+        check("体检：告警不影响退出码", r.returncode == 0, r.returncode)
+    finally:
+        if made and os.path.isfile(settings):
+            os.remove(settings)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def case_ops_budget():
+    """verify 预算：按剩余条数均分，最少 3 s，用尽返回 0。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import gk_ops
+    check("预算：无预算每条 120 s", gk_ops._timeout_left(None, 5) == 120)
+    share = gk_ops._timeout_left(time.time() + 30, 3)
+    check("预算：按剩余条数均分", 9 <= share <= 10, share)
+    check("预算：用尽返回 0", gk_ops._timeout_left(time.time() - 1, 1) == 0)
+    check("预算：最少 3 s", gk_ops._timeout_left(time.time() + 2, 10) == 3)
+
+
+def case_supervisor_exit():
+    """守护与注入器共用同一个“已在运行”退出码，防止两边漂移。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import gk_inject
+    import gk_supervisor
+    check("守护：撞锁退出码一致",
+          gk_supervisor.EXIT_ALREADY == gk_inject.EXIT_ALREADY == 17,
+          (gk_supervisor.EXIT_ALREADY, gk_inject.EXIT_ALREADY))
+
+
 if __name__ == "__main__":
     case_rounds()
     case_no_progress()
@@ -1780,6 +1993,15 @@ if __name__ == "__main__":
     case_archive_merge()
     case_task_hint()
     case_sysmsg_title()
+    case_sessions_cache()
+    case_pointer_guard()
+    case_pointer_stale()
+    case_trust_gate()
+    case_round_total()
+    case_rounds_why()
+    case_doctor_warn()
+    case_ops_budget()
+    case_supervisor_exit()
     print("")
     if FAILED:
         print("%d 项失败：%s" % (len(FAILED), ", ".join(FAILED)))

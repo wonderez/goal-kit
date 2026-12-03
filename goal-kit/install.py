@@ -107,6 +107,40 @@ def prune_settings(settings):
             settings.pop("hooks")
 
 
+def add_bashrc(root):
+    """把 <root>/bin 写进 ~/.bashrc（幂等）：装完 `goalkit status` 直接可用。
+
+    只写一个标记块；卸载时由 strip_bashrc() 精确移除，不碰其它行。
+    """
+    rc_path = os.path.join(os.path.expanduser("~"), ".bashrc")
+    p = os.path.join(root, "bin").replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):/(.*)$", p)
+    bash_path = "/%s/%s" % (m.group(1).lower(), m.group(2)) if m else p
+    block = "%s\nexport PATH=\"%s:$PATH\"\n%s\n" % (MARK_BEGIN, bash_path, MARK_END)
+    old = ""
+    if os.path.isfile(rc_path):
+        try:
+            old = open(rc_path, encoding="utf-8").read()
+        except OSError:
+            return "fail"
+    if MARK_BEGIN in old:
+        return "exists"
+    if old and not os.path.isfile(rc_path + ".goalkit.bak"):
+        try:
+            with open(rc_path + ".goalkit.bak", "w", encoding="utf-8", newline="\n") as f:
+                f.write(old)
+        except OSError:
+            pass
+    try:
+        with open(rc_path, "a", encoding="utf-8", newline="\n") as f:
+            if old and not old.endswith("\n"):
+                f.write("\n")
+            f.write(("\n" if old else "") + block)
+        return "added"
+    except OSError:
+        return "fail"
+
+
 def strip_bashrc():
     """移除 ~/.bashrc 里 goalkit 的 PATH 块，避免卸载后留下悬空路径。"""
     rc_path = os.path.join(os.path.expanduser("~"), ".bashrc")
@@ -171,6 +205,8 @@ def main():
     ap.add_argument("--purge", action="store_true", help="卸载时连 .goal-state/ 一起删")
     ap.add_argument("--purge-goal", action="store_true",
                     help="卸载时连 GOAL.md / GOALS/ 一起删（你的数据，不可恢复）")
+    ap.add_argument("--no-path", action="store_true",
+                    help="用户级安装时不要往 ~/.bashrc 写 PATH 配置块")
     args = ap.parse_args()
 
     root = os.path.abspath(args.root) if args.root else default_root(args.scope, args.dir)
@@ -262,6 +298,12 @@ def main():
         f.write("\n")
     with open(os.path.join(root, ORIGIN_FILE), "w", encoding="utf-8", newline="\n") as f:
         f.write(HERE + "\n")
+
+    if args.scope == "user" and not args.no_path:
+        state = add_bashrc(root)
+        print("bash PATH：%s（%s）"
+              % ({"added": "已写入 ~/.bashrc", "exists": "已存在，跳过",
+                  "fail": "写入失败，手工加 %s/bin" % root}[state], "~/.bashrc"))
 
     print("\n安装完成。下一步：")
     bin_dir = os.path.join(root, "bin")

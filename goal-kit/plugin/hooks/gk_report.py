@@ -95,6 +95,7 @@ def doctor_mode(argv):
     cwd = os.path.dirname(path) if path else os.getcwd()
     print("== goal-kit doctor ==")
     blocking = 0
+    warns = 0
 
     if path and os.path.isfile(path):
         fm, body = split_front(read_text(path) or "")
@@ -115,14 +116,17 @@ def doctor_mode(argv):
                 print("证据段    : ✗ 勾了 %d 条，但「## 证据」是空的" % checked_items(body))
                 blocking += 1
             if size_kb > 32:
-                print("账本体积  : ⚠ %.0f KB（建议 ≤12 KB）——自动记录外置到 rounds.jsonl，"
-                      "历史轮次进 `## 归档`" % size_kb)
+                print("账本体积  : ⚠ %.0f KB（建议 ≤12 KB）——最大段落 %s"
+                      % (size_kb, biggest_section(body)))
+                print("            → 历史证据压成一行结论；自动记录已在 rounds.jsonl，不必留在账本里")
+                warns += 1
             if (fget(fm, "status", "").lower() == "done"
                     and fget(fm, "closed_by", "").lower() != "hook"):
                 print("收口核实  : ⚠ status=done 但不是钩子收的（证据 %d / 勾选 %d）"
                       % (evidence_lines(body), checked_items(body)))
                 print("            → 想强制核实：frontmatter 加 `strict_close: true`，"
                       "钩子会把证据不足的 done 退回 active")
+                warns += 1
             if (fget(fm, "status", "active").lower() == "active"
                     and open_items(body) == 0 and checked_items(body) > 0):
                 ub = unbacked(body)
@@ -132,6 +136,7 @@ def doctor_mode(argv):
                 for item in ub[:3]:
                     print("            - %s" % item)
                 print("两条出路  : 1) 给上面各项补证据行，收口自动完成；2) 把追加项改回 - [ ] 重新排队")
+                warns += 1
             if len(files) > 1:
                 print("多目标      : %d 个账本，按文件名排队：%s"
                       % (len(files), "、".join(os.path.basename(f) for f in files[:4])))
@@ -225,8 +230,24 @@ def doctor_mode(argv):
         elif not live_check(files_st):
             blocking += 1
 
-    print("结论        : %s" % ("全部通过" if blocking == 0 else "%d 项需处理" % blocking))
+    if blocking:
+        print("结论        : %d 项需处理%s" % (blocking, ("（另有 %d 条告警）" % warns) if warns else ""))
+    elif warns:
+        print("结论        : 通过（%d 条告警，不影响运行）" % warns)
+    else:
+        print("结论        : 全部通过")
     sys.exit(0 if blocking == 0 else 1)
+
+
+def biggest_section(body):
+    """体积构成里最大的一段，给 doctor 的体积建议指方向。"""
+    parts = re.split(r"(?m)^##[ \t]*(.+?)[ \t]*$", body)
+    best, name = 0, "前言"
+    for i in range(1, len(parts) - 1, 2):
+        chunk = parts[i + 1]
+        if len(chunk) > best:
+            best, name = len(chunk), parts[i].strip()
+    return "%s（%.0f%%）" % (name, 100.0 * best / max(len(body), 1))
 
 def dwidth(s):
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
@@ -269,11 +290,16 @@ def merge_latest_state(ctx):
             ctx[{"stall_count": "stall"}.get(key, key)] = latest[key]
     return ctx
 
-def rounds_text(used, maximum):
-    return "%d/%s 轮" % (used, "∞" if maximum <= 0 else maximum)
+def rounds_text(used, maximum, total=0):
+    base = max(int(used or 0), int(total or 0))
+    if total and total > used:
+        return "累计 %d 轮" % base
+    return "%d/%s 轮" % (base, "∞" if maximum <= 0 else maximum)
 
-def left_text(used, maximum):
-    return "不限" if maximum <= 0 else "%d 轮" % max(maximum - used, 0)
+def left_text(used, maximum, total=0):
+    if maximum <= 0:
+        return "不限"
+    return "%d 轮" % max(maximum - max(int(used or 0), int(total or 0)), 0)
 
 def status_mode(argv):
     goal = ""
@@ -294,7 +320,7 @@ def status_mode(argv):
         ctx = merge_latest_state(ctx)
         dot, color = STATUS_STYLE.get(ctx["status"], ("?", "0"))
         left = cut(ctx["goal"], 44)
-        right = rounds_text(ctx["used"], ctx["max_rounds"])
+        right = rounds_text(ctx["used"], ctx["max_rounds"], ctx["total_used"])
         print()
         print("  %s %s %s" % (paint(dot, color), pad(left, 46), right))
         print("  " + bar)
@@ -318,7 +344,7 @@ def status_mode(argv):
         print("  %s %s    %s %s    %s %s" % (
             pad("证据", 6), paint("%d 条" % ctx["evidence"], "0"),
             pad("门禁", 6), gate_txt,
-            pad("剩余", 6), left_text(ctx["used"], ctx["max_rounds"])))
+            pad("剩余", 6), left_text(ctx["used"], ctx["max_rounds"], ctx["total_used"])))
         print("  %s %d/%d     %s %d/%d" % (
             pad("无进展", 6), ctx["stall"], ctx["noprog"],
             pad("同调用失败", 6), ctx["streak"], ctx["retry"]))

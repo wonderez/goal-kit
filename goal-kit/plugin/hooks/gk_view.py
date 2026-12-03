@@ -24,11 +24,16 @@ def state_of(goal):
 
 
 def view(goal, active_count=1):
-    """把 collect() 的一条账本变成展示用字段。"""
+    """把 collect() 的一条账本变成展示用字段。
+
+    `round` 是本会话轮次（钩子的 max_rounds 用它）；
+    `round_total` 是跨会话累计，展示面统一用后者——否则新会话会把"第 62 轮"显示成"第 1 轮"。
+    """
     st = state_of(goal)
     total = int(goal.get("total") or 0)
     checked = int(goal.get("checked") or 0)
     used = int(goal.get("used") or 0)
+    total_used = int(goal.get("total_used") or 0)
     cap = int(goal.get("max_rounds") or 0)
     left = max(total - checked, 0)
     return {
@@ -36,6 +41,7 @@ def view(goal, active_count=1):
         "state": st,
         "glyph": GLYPH.get(st, "◌"),
         "round": used,
+        "round_total": max(used, total_used),
         "max_rounds": cap,
         "checked": checked,
         "total": total,
@@ -49,10 +55,10 @@ def view(goal, active_count=1):
 
 
 def chip_text(v):
-    """输入框胶囊：轮次 + 勾选进度。"""
+    """输入框胶囊：轮次 + 勾选进度。轮次取累计值。"""
     if v["state"] == "empty":
         return "无验收项"
-    return "第 %d 轮 · %d/%d" % (v["round"], v["checked"], v["total"])
+    return "第 %d 轮 · %d/%d" % (v.get("round_total") or v["round"], v["checked"], v["total"])
 
 
 def panel_text(v):
@@ -70,7 +76,14 @@ def panel_text(v):
 
 
 def meta_line(v):
-    parts = ["第 %d / %d 轮" % (v["round"], v["max_rounds"]) if v["max_rounds"] else "第 %d 轮" % v["round"],
+    cap = "∞" if not v["max_rounds"] else str(v["max_rounds"])
+    if (v.get("round_total") or 0) > v["round"]:
+        head = "累计 %d 轮（本会话 %d/%s）" % (v["round_total"], v["round"], cap)
+    elif v["max_rounds"]:
+        head = "第 %d / %s 轮" % (v["round"], cap)
+    else:
+        head = "第 %d 轮" % v["round"]
+    parts = [head,
              "已勾 %d / %d" % (v["checked"], v["total"]),
              "证据 %d 条" % v["evidence"]]
     return " · ".join(parts)
