@@ -1,5 +1,5 @@
 (() => {
-  const GKS_V = 3;   // 改了脚本就 +1；版本不同会先卸掉旧实例再装新的，不用刷新页面
+  const GKS_V = 4;   // 改了脚本就 +1；版本不同会先卸掉旧实例再装新的，不用刷新页面
   if (window.__gksGoal && window.__gksGoal.v === GKS_V) { window.__gksGoal.mount(); return 'exists'; }
   if (window.__gksGoal) { try { window.__gksGoal.remove(); } catch (e) {} }
   const CHIP = 'gks-goal-chip';
@@ -74,8 +74,15 @@
         project = ((h && h.innerText) || '').trim().split(String.fromCharCode(10))[0].trim();
         if (project === '全部') project = '';
       }
-      return { project: project, title: title };
-    } catch (e) { return { project: '', title: '' }; }
+      // 会话 ID：侧栏卡片挂在 [data-conversation-id] 容器里；它就是 transcript 文件名，
+      // 也是钩子的 session_id。多窗口各读各的，不再靠全局指针猜。
+      let conversationId = '';
+      if (card) {
+        const box = card.closest('[data-conversation-id]') || card.querySelector('[data-conversation-id]');
+        if (box) conversationId = box.getAttribute('data-conversation-id') || '';
+      }
+      return { project: project, title: title, conversationId: conversationId };
+    } catch (e) { return { project: '', title: '', conversationId: '' }; }
   };
   window.__gksProject = () => window.__gksContext().project;
 

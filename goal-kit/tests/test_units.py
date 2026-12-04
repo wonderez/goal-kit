@@ -335,19 +335,26 @@ def test_sessions_disambiguate_by_project(tmp_path, monkeypatch):
 def test_remember_cwd(tmp_path, monkeypatch):
     import goal_gate
     monkeypatch.setenv("GOALKIT_HOME", str(tmp_path / ".workbuddy"))
-    goal_gate.remember_cwd({"cwd": "D:/demo/proj"})
-    p = tmp_path / ".workbuddy" / "goalkit-current.json"
+    proj = tmp_path / "demo" / "proj"
+    proj.mkdir(parents=True)
+    goal_gate.remember_cwd({"cwd": str(proj)}, "sid-x")
+    p = tmp_path / ".workbuddy" / "goalkit-current.sid-x.json"
     d = json.loads(p.read_text(encoding="utf-8"))
-    assert d["cwd"].replace("\\", "/").endswith("demo/proj") and d["ts"] > 0
+    assert d["cwd"] == str(proj) and d["ts"] > 0 and d["sid"] == "sid-x"
+    # 不再产生全局指针文件
+    assert not (tmp_path / ".workbuddy" / "goalkit-current.json").exists()
 
 
 def test_remember_cwd_skips_missing(tmp_path, monkeypatch):
-    """事件里没有 cwd 时绝不写指针（否则测试/后台调用会把生产指针改坏）。"""
+    """没有 cwd / 没有 sid / 路径不存在，一律不写。"""
     import goal_gate
     home = tmp_path / ".workbuddy"
     monkeypatch.setenv("GOALKIT_HOME", str(home))
-    goal_gate.remember_cwd({})
-    goal_gate.remember_cwd({"cwd": "   "})
+    goal_gate.remember_cwd({}, "sid-x")
+    goal_gate.remember_cwd({"cwd": "   "}, "sid-x")
+    goal_gate.remember_cwd({"cwd": str(tmp_path / "nope")}, "sid-x")
+    goal_gate.remember_cwd({"cwd": str(tmp_path)}, "")
+    assert not (home / "goalkit-current.sid-x.json").exists()
     assert not (home / "goalkit-current.json").exists()
 
 
@@ -355,15 +362,51 @@ def test_resolve_prefers_pointer(tmp_path, monkeypatch):
     import time
     import gk_inject
     monkeypatch.setattr(gk_inject.lc, "HOME", str(tmp_path))
+    monkeypatch.setenv("GOALKIT_PROJECTS", str(tmp_path / "projects"))
     proj = tmp_path / "A"
     proj.mkdir()
-    p = tmp_path / "goalkit-current.json"          # lc.HOME 就是 ~/.workbuddy 这一层
-    p.write_text(json.dumps({"cwd": str(proj), "ts": time.time()}), encoding="utf-8")
-    assert gk_inject.pointer_state() == (str(proj), False)
-    assert gk_inject.resolve_dir({"title": "whatever", "project": ""}, []) == (str(proj), "current")
-    # 指针过期：不信任侧栏，直接隐藏
+    p = tmp_path / "goalkit-current.sid1.json"     # lc.HOME 就是 ~/.workbuddy 这一层
+    p.write_text(json.dumps({"cwd": str(proj), "ts": time.time(), "sid": "sid1"}), encoding="utf-8")
+    assert gk_inject.pointer_state("sid1") == (str(proj), False)
+    # 别的会话读不到这个指针（多窗口互不覆盖）
+    assert gk_inject.pointer_state("sid2") == (None, False)
+    assert gk_inject.resolve_dir(
+        {"conversation_id": "sid1", "title": "whatever", "project": ""}, []) == (str(proj), "current")
+    # 指针过期且没有 transcript：隐藏，不猜侧栏
     p.write_text(json.dumps({"cwd": str(proj), "ts": time.time() - 99999}), encoding="utf-8")
-    assert gk_inject.resolve_dir({"title": "whatever", "project": "x"}, []) == (None, "stale")
+    assert gk_inject.resolve_dir(
+        {"conversation_id": "sid1", "title": "whatever", "project": "x"}, []) == (None, "miss")
+
+
+def test_resolve_sid_reads_transcript(tmp_path, monkeypatch):
+    """会话 ID → transcript 里的 cwd（钩子没写指针时也能定位）。"""
+    import gk_sessions
+    proj = tmp_path / "B"
+    proj.mkdir()
+    home = tmp_path / "home"
+    d = home / ".workbuddy" / "projects" / "slug"
+    d.mkdir(parents=True)
+    (d / "abc.jsonl").write_text(
+        json.dumps({"aiTitle": "t", "cwd": str(proj)}, ensure_ascii=False) + "\n", encoding="utf-8")
+    monkeypatch.setenv("GOALKIT_PROJECTS", str(home / ".workbuddy" / "projects"))
+    gk_sessions._CACHE.update({"at": 0.0, "files": {}, "index": {}, "by_sid": {}})
+    cwd, src = gk_sessions.resolve_sid("abc")
+    assert src == "session-id"
+    assert os.path.normcase(cwd) == os.path.normcase(str(proj))
+
+
+def test_fix_path_mojibake(tmp_path):
+    """宿主把 UTF-8 路径按 GBK 解码的经典 mojibake，能救回来。"""
+    import gk_consts
+    real = tmp_path / "作品"
+    real.mkdir()
+    try:
+        bad = str(real).encode("utf-8").decode("gbk")
+    except UnicodeDecodeError:
+        pytest.skip("本机代码页复现不了这段 mojibake")
+    assert gk_consts.fix_path(bad) == str(real)
+    assert gk_consts.fix_path(str(real)) == str(real)
+    assert gk_consts.fix_path("") == ""
 
 
 # ---------- 生命周期：pid 复用防护 ----------

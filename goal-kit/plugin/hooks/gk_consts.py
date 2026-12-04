@@ -20,3 +20,24 @@ WAIT_LOG_S = 300               # 注入器掉线日志的最小间隔（避免�
 def home():
     """运行时根目录。测试设 GOALKIT_HOME 指到临时目录，避免污染生产指针/日志/锁。"""
     return os.environ.get("GOALKIT_HOME") or os.path.join(os.path.expanduser("~"), ".workbuddy")
+
+
+def fix_path(p):
+    """把宿主写坏的中文路径救回来。
+
+    典型症状：`D:\\作品` 变成 `D:\\浣滃搧`（UTF-8 字节被按 GBK 解码）。
+    先看原样是否可用，再按常见代码页回环试一遍；都不行就原样返回，由调用方判无效。
+    """
+    if not p:
+        return ""
+    if os.path.isdir(p):
+        return p
+    for enc in ("gbk", "mbcs", "cp1252", "latin-1"):
+        try:
+            cand = p.encode(enc).decode("utf-8")
+        except Exception:
+            continue
+        if os.path.isdir(cand):
+            return cand
+    return p
+

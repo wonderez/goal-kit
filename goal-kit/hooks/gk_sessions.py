@@ -168,11 +168,16 @@ def _scan(force=False):
             _CACHE["files"].pop(p, None)
             changed = True
     index = {}
+    by_sid = {}
     for p, (mt, parsed) in _CACHE["files"].items():
         if parsed:
             title, cwd = parsed
             index.setdefault(title, []).append((cwd, mt))
+            name = os.path.basename(p)
+            if name.lower().endswith(".jsonl"):
+                by_sid[name[:-6]] = cwd
     _CACHE["index"] = index
+    _CACHE["by_sid"] = by_sid
     _CACHE["at"] = now
     if changed or _CACHE.get("dirty"):
         _save_disk()
@@ -195,6 +200,25 @@ def resolve(title, project=""):
             return hit[0], "session"
     rows.sort(key=lambda x: x[1], reverse=True)
     return rows[0][0], "session"
+
+
+def resolve_sid(sid):
+    """会话 ID → 该会话最后记录的 cwd（精确，不依赖标题）。
+
+    会话文件名就是 session_id（也是页面 DOM 的 data-conversation-id），
+    路径以 host 写进 transcript 的 cwd 为准，坏编码先用 fix_path 救一次。
+    """
+    sid = (sid or "").strip()
+    if not sid:
+        return None, "miss"
+    _scan()
+    cwd = (_CACHE.get("by_sid") or {}).get(sid)
+    if not cwd:
+        return None, "miss"
+    cwd = gk_consts.fix_path(cwd)
+    if os.path.isdir(cwd):
+        return os.path.normpath(cwd), "session-id"
+    return None, "miss"
 
 
 def index_size():

@@ -1769,40 +1769,100 @@ def case_sessions_cache():
 
 
 def case_pointer_guard():
-    """指针：事件没 cwd 时绝不写；孤立代理字符也不能让写入失败。"""
+    """按会话写指针：无 sid 不写；坏编码路径不落盘；不产生全局指针。"""
     sys.path.insert(0, os.path.join(KIT, "hooks"))
     import goal_gate
-    ptr = os.path.join(HOME_TMP, "goalkit-current.json")
-    if os.path.isfile(ptr):
-        os.remove(ptr)
+    legacy = os.path.join(HOME_TMP, "goalkit-current.json")
+    ptr = os.path.join(HOME_TMP, "goalkit-current.sess-a.json")
+    for p in (legacy, ptr):
+        if os.path.isfile(p):
+            os.remove(p)
     d = tempfile.mkdtemp(prefix="goal-pg-")
     try:
         make_goal(d)
         stop(d)                                  # Stop 事件里没有 cwd
         check("指针：无 cwd 不写", not os.path.isfile(ptr))
-        goal_gate.remember_cwd({"cwd": "D:\\a" + chr(0xdcb5) + "b"})
+        goal_gate.remember_cwd({"cwd": d}, "sess-a")
         ok = os.path.isfile(ptr)
         data = json.load(open(ptr, encoding="utf-8")) if ok else {}
-        check("指针：代理字符也能写", ok and str(data.get("cwd", "")).startswith("D:"), str(data)[:120])
+        check("指针：按会话分文件", ok and data.get("sid") == "sess-a", str(data)[:120])
+        check("指针：写入的是真实目录", os.path.isdir(data.get("cwd", "")), str(data)[:120])
+        check("指针：不再写全局文件", not os.path.isfile(legacy))
+        goal_gate.remember_cwd({"cwd": "D:\\a" + chr(0xdcb5) + "b"}, "sess-b")
+        check("指针：坏路径不落盘",
+              not os.path.isfile(os.path.join(HOME_TMP, "goalkit-current.sess-b.json")))
         check("指针：写进隔离 HOME", os.path.dirname(ptr) == HOME_TMP)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def case_event_decode():
+    """Stop 事件按 UTF-8 解码：中文 cwd 不写成 mojibake（否则指针 isdir 直接失败）。"""
+    sid = "sess-utf8"
+    ptr = os.path.join(HOME_TMP, "goalkit-current.%s.json" % sid)
+    if os.path.isfile(ptr):
+        os.remove(ptr)
+    d = tempfile.mkdtemp(prefix="goal-中文-")
+    try:
+        make_goal(d)
+        event = {"hook_event_name": "Stop", "session_id": sid, "cwd": d}
+        subprocess.run([PY, GATE], input=json.dumps(event, ensure_ascii=False).encode("utf-8"),
+                       capture_output=True, cwd=d, env=dict(os.environ))
+        data = json.load(open(ptr, encoding="utf-8")) if os.path.isfile(ptr) else {}
+        check("事件解码：中文 cwd 无 mojibake",
+              bool(data) and data.get("cwd") == os.path.normpath(d)
+              and os.path.isdir(data.get("cwd", "")), str(data)[:160])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        if os.path.isfile(ptr):
+            os.remove(ptr)
+
+
+def case_pointer_sessions():
+    """两个会话各写各的：后写的不会覆盖前一个（多窗口根因）。"""
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    import goal_gate, gk_inject
+    a = tempfile.mkdtemp(prefix="goal-a-")
+    b = tempfile.mkdtemp(prefix="goal-b-")
+    try:
+        goal_gate.remember_cwd({"cwd": a}, "sess-one")
+        goal_gate.remember_cwd({"cwd": b}, "sess-two")
+        pa, _ = gk_inject.pointer_state("sess-one")
+        pb, _ = gk_inject.pointer_state("sess-two")
+        check("多会话：A 仍指向自己的目录",
+              os.path.normcase(pa or "") == os.path.normcase(os.path.normpath(a)), pa)
+        check("多会话：B 指向自己的目录",
+              os.path.normcase(pb or "") == os.path.normcase(os.path.normpath(b)), pb)
+        resolved, src = gk_inject.resolve_dir(
+            {"conversation_id": "sess-one", "title": "完全无关的标题", "project": "别的项目"}, [])
+        check("多会话：解析只认本会话 ID",
+              os.path.normcase(resolved or "") == os.path.normcase(os.path.normpath(a)) and src == "current",
+              (resolved, src))
+    finally:
+        for sid in ("sess-one", "sess-two"):
+            p = os.path.join(HOME_TMP, "goalkit-current.%s.json" % sid)
+            if os.path.isfile(p):
+                os.remove(p)
+        shutil.rmtree(a, ignore_errors=True)
+        shutil.rmtree(b, ignore_errors=True)
+
+
 def case_pointer_stale():
-    """指针过期 → 判 stale（注入器据此隐藏，而不是拿旧目录继续显示）。"""
+    """指针过期 → 该会话失去指针（随后由 transcript 的 cwd 兜底）。"""
     sys.path.insert(0, os.path.join(KIT, "hooks"))
     import gk_inject
-    ptr = os.path.join(HOME_TMP, "goalkit-current.json")
+    sid = "sess-expire"
+    ptr = os.path.join(HOME_TMP, "goalkit-current.%s.json" % sid)
     try:
         with open(ptr, "w", encoding="utf-8") as f:
-            json.dump({"cwd": HOME_TMP, "ts": time.time() - 3600}, f)
-        cwd, stale = gk_inject.pointer_state()
-        check("过期指针：判 stale", cwd is None and stale is True, (cwd, stale))
+            json.dump({"cwd": HOME_TMP, "ts": time.time() - 3600, "sid": sid}, f)
+        cwd, stale = gk_inject.pointer_state(sid)
+        check("过期指针：判过期", cwd is None and stale is True, (cwd, stale))
         with open(ptr, "w", encoding="utf-8") as f:
-            json.dump({"cwd": HOME_TMP, "ts": time.time()}, f)
-        cwd, stale = gk_inject.pointer_state()
+            json.dump({"cwd": HOME_TMP, "ts": time.time(), "sid": sid}, f)
+        cwd, stale = gk_inject.pointer_state(sid)
         check("新鲜指针：可用", cwd == os.path.normpath(HOME_TMP) and stale is False, (cwd, stale))
+        check("别的会话读不到这个指针", gk_inject.pointer_state("sess-other") == (None, False))
     finally:
         if os.path.isfile(ptr):
             os.remove(ptr)
@@ -1995,7 +2055,9 @@ if __name__ == "__main__":
     case_sysmsg_title()
     case_sessions_cache()
     case_pointer_guard()
+    case_pointer_sessions()
     case_pointer_stale()
+    case_event_decode()
     case_trust_gate()
     case_round_total()
     case_rounds_why()

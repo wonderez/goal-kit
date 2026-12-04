@@ -23,6 +23,7 @@ stdout : {"decision": "block", "reason": "...", "systemMessage": "..."}
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import gk_consts
@@ -44,24 +45,51 @@ def emit(payload):
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     sys.stdout.buffer.flush()
 
-def remember_cwd(event):
-    """记录本次 Stop 所在的真实目录；注入器用它判断"当前是哪个会话"。
+def read_event():
+    """stdin 一律按字节读再显式解码。
 
-    只认事件里显式带的 cwd——测试或后台调用没有 cwd 时不能写，
-    否则会把生产指针改成临时目录，胶囊随即隐藏（v1.22 实测踩到）。
-    唯一 tmp 名 + ensure_ascii：并发 Stop 不撞车，孤立代理字符也不会炸。
+    宿主给的是 UTF-8；Windows 控制台代码页（cp936）会把中文 cwd / transcript
+    解成 mojibake（`D:\\作品` → `D:\\浣滃搧`），指针和会话解析随之全错。
     """
-    cwd = (event.get("cwd") or "").strip()
-    if not cwd:
+    try:
+        raw = sys.stdin.buffer.read()
+    except Exception:
+        return {}
+    for enc in ("utf-8", "gbk"):
+        try:
+            text = raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        try:
+            return json.loads(text) if text.strip() else {}
+        except Exception:
+            continue
+    return {}
+
+
+def remember_cwd(event, sid):
+    """按会话写指针：`goalkit-current.<session_id>.json`。
+
+    两窗口各写各的文件，后一个 Stop 不会再覆盖前一个（v1.23 及以前是单个全局文件）。
+    只认事件里显式带的 cwd；路径先修编码再校验，坏路径不落盘。
+    """
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", (sid or "").strip())[:64]
+    if not sid:
+        return
+    cwd = gk_consts.fix_path((event.get("cwd") or "").strip())
+    if not cwd or not os.path.isdir(cwd):
         return
     try:
-        cwd = cwd.encode("utf-8", "replace").decode("utf-8")
-        path = os.path.join(gk_consts.home(), "goalkit-current.json")
+        path = os.path.join(gk_consts.home(), "goalkit-current.%s.json" % sid)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".%d.tmp" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cwd": os.path.normpath(cwd), "ts": time.time()}, f, ensure_ascii=True)
+            json.dump({"cwd": os.path.normpath(cwd), "ts": time.time(), "sid": sid},
+                      f, ensure_ascii=True)
         os.replace(tmp, path)
+        legacy = os.path.join(gk_consts.home(), "goalkit-current.json")
+        if os.path.isfile(legacy):
+            os.remove(legacy)          # 旧全局指针，留着会被旧逻辑误读
     except Exception as _e:
         swallow("goal_gate:59", _e)
 
@@ -78,20 +106,16 @@ def main():
         check_mode(argv)
         return
 
-    raw = sys.stdin.read()
-    try:
-        event = json.loads(raw) if raw.strip() else {}
-    except Exception:
-        event = {}
-
-    remember_cwd(event)
+    event = read_event()
+    raw_sid = str(event.get("session_id") or "").strip()
+    remember_cwd(event, raw_sid)      # 只认真实会话 ID：没有就交给 transcript 兜底
     files = find_goal_files(event)
     if not files:
         allow()
     # 项目级优先：用户级副本检测到项目级已注册时自动让位，避免一次结束跑两遍
     if is_user_scope_copy() and project_hook_present(event.get("cwd") or os.getcwd()):
         allow()
-    sid = str(event.get("session_id") or "").strip()
+    sid = raw_sid
     if not sid:
         # 源码里 session_id 可能是空串；用 transcript 路径兜底，避免所有会话共用一个 "default"
         tp = event.get("transcript_path") or ""

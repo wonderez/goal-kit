@@ -82,28 +82,39 @@ def quit_inject(quiet=False):
 
 
 def context(c):
-    """页面当前会话：{project, title}；旧页面没有 __gksContext 时退回项目名。"""
+    """页面当前会话：{project, title, conversation_id}。
+
+    conversation_id 来自 `data-conversation-id`，与 transcript 文件名 / 钩子的
+    session_id 是同一个 UUID——多窗口靠它各认各的会话，不再共享全局指针。
+    """
     try:
         raw = c.eval("window.__gksContext ? window.__gksContext() : null")
         if isinstance(raw, dict):
             return {"project": (raw.get("project") or "").strip(),
-                    "title": (raw.get("title") or "").strip()}
+                    "title": (raw.get("title") or "").strip(),
+                    "conversation_id": (raw.get("conversationId") or "").strip()}
     except Exception as _e:
         swallow("gk_inject:89", _e)
     try:
         return {"project": (c.eval("window.__gksProject ? window.__gksProject() : ''") or "").strip(),
-                "title": ""}
+                "title": "", "conversation_id": ""}
     except Exception:
-        return {"project": "", "title": ""}
+        return {"project": "", "title": "", "conversation_id": ""}
 
 
 def project_hint(c):
     return context(c).get("project", "")
 
 
-def pointer_state():
-    """(cwd 或 None, 是否过期)。文件不存在 → (None, False)；过期 → (None, True)。"""
-    path = os.path.join(lc.HOME, "goalkit-current.json")
+def pointer_state(sid):
+    """该会话的 cwd 指针：(cwd 或 None, 是否过期/无效)。
+
+    按会话分文件：`goalkit-current.<sid>.json`。没有 sid 或没有文件 → (None, False)。
+    """
+    sid = (sid or "").strip()
+    if not sid:
+        return None, False
+    path = os.path.join(lc.HOME, "goalkit-current.%s.json" % sid)
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -111,23 +122,29 @@ def pointer_state():
         return None, False
     except Exception:
         return None, True
-    age = time.time() - float(d.get("ts") or 0)
-    if age > gk_consts.POINTER_TTL_S:
+    cwd = gk_consts.fix_path(d.get("cwd") or "")
+    if not cwd or not os.path.isdir(cwd):
         return None, True
-    cwd = d.get("cwd") or ""
-    if cwd and os.path.isdir(cwd):
-        return os.path.normpath(cwd), False
-    return None, True
+    if time.time() - float(d.get("ts") or 0) > gk_consts.POINTER_TTL_S:
+        return None, True
+    return os.path.normpath(cwd), False
 
 
 def resolve_dir(ctx, roots):
-    """返回 (目录, 来源)：current → stale(隐藏) → session → roots → miss。"""
-    cur, stale = pointer_state()
-    if cur:
-        return cur, "current"
-    if stale:
-        # 指针过期说明最近没有任何一轮在跑；此时侧栏选中类不可信，宁可隐藏
-        return None, "stale"
+    """返回 (目录, 来源)：current → session-id → session → roots → miss。
+
+    有会话 ID 就只认这个会话：指针 → 该会话 transcript 的 cwd → 隐藏（绝不猜侧栏，
+    侧栏选中类会滞后）。没有会话 ID（旧页面）才退回标题/项目名。
+    """
+    sid = (ctx.get("conversation_id") or "").strip()
+    if sid:
+        cur, _stale = pointer_state(sid)
+        if cur:
+            return cur, "current"
+        cwd, src = gk_sessions.resolve_sid(sid)
+        if cwd:
+            return cwd, src
+        return None, "miss"
     title = ctx.get("title") or ""
     project = ctx.get("project") or ""
     if title:
@@ -207,16 +224,18 @@ def serve(port, roots, interval):
                         continue
                     ctx = context(c)
                     cwd, src = resolve_dir(ctx, roots)
-                    if src == "stale":
-                        # 指针过期 = 最近没有任何一轮在跑，侧栏选中不可信：清掉记忆，直接隐藏
-                        s["path"], s["src"] = "", "stale"
-                    elif not cwd and s["path"] and time.time() - s["at"] < gk_consts.MEMORY_S:
+                    # 有会话 ID 时不启用"记住上次目录"：切会话要立刻跟着变，旧目录不能兜底
+                    if not cwd and not ctx.get("conversation_id") and s["path"] \
+                            and time.time() - s["at"] < gk_consts.MEMORY_S:
                         cwd, src = s["path"], "memory"
                     if not cwd:
                         c.eval("window.__gksGoal && window.__gksGoal.update({total:0})")
                         continue
                     if cwd != s["path"] or src != s["src"]:
-                        log_error("inject: %s -> %s (%s)" % (ctx.get("project") or ctx.get("title", "")[:16] or "?", cwd, src))
+                        who = ctx.get("project") or ctx.get("title", "")[:16] or "?"
+                        log_error("inject: %s -> %s (%s%s)"
+                                  % (who, cwd, src,
+                                     (", " + ctx["conversation_id"][:8]) if ctx.get("conversation_id") else ""))
                     s["path"], s["src"], s["at"] = cwd, src, time.time()
                     data = payload([cwd])
                     c.eval("window.__gksGoal && window.__gksGoal.update(%s)"
@@ -248,8 +267,6 @@ def run_once(port, roots):
     c = CDP(port)
     print(c.eval(BOOT))
     cwd, src = resolve_dir(context(c), roots)
-    if not cwd and roots:
-        cwd, src = roots[0], "roots"
     print("解析：%s" % (("%s (%s)" % (cwd, src)) if cwd else "未解析"))
     data = payload([cwd]) if cwd else {"total": 0}
     print(c.eval("window.__gksGoal.update(%s); 'ok'" % json.dumps(data, ensure_ascii=False)))
