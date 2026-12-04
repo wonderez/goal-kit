@@ -56,7 +56,7 @@ argument-hint: "<一句话目标；加 --now 跳过确认直接开跑>"
 
 追加验收项时：先写证据行，再勾选；反过来会被证据对账拦住。
 
-frontmatter 补齐：`goal` / `status: active` / `max_rounds`（默认 50）/ `used` / `total_used` /
+frontmatter 补齐：`goal` / `status: active` / `max_rounds`（默认 50，单会话）/ `max_total_rounds`（默认 0 = 不限，跨会话）/ `used` / `total_used` /
 `no_progress_limit: 3` / `retry_limit: 3` / `deadline_minutes`（0 = 不限）/
 `strict_evidence`（true 时勾选项标记必须出现在证据里）/ `strict_decomposition`（true 时全称量词验收项会被拦）/
 `strict_close: true`（手写 done 会被按证据重判）/ `auto_note_keep: 5`（自动记录只留最近 N 行）/

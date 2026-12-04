@@ -2,7 +2,7 @@
 
 桌面端没有原生 `/goal`（`app.asar` 里 0 命中，引擎里虽有 `GoalService` 但入口未暴露）。这个包用 **Stop 钩子**把"停"接管：目标没收敛就继续下一轮，最多 `max_rounds` 轮。
 
-纯 Python 标准库，零依赖。当前版本 1.24.0。
+纯 Python 标准库，零依赖。当前版本 1.25.0。
 
 ## 快速开始（5 分钟）
 
@@ -124,12 +124,13 @@
 | --- | --- | --- |
 | 同会话中断后 `/resume` | `.goal-state` 还在，计数接着走 | 无 |
 | 关掉重开，账本 `stale_after_hours`（默认 72h）内更新过 | 自动接管，本会话轮次从 0 起算，累计轮次继续累加 | 符合预期——这就是"继续" |
-| 账本超过 72h 没动 | **不接管**，放行且不写任何字段 | 无；想续期就 `touch GOAL.md` |
+| 账本超过 72h 没动 | **自动暂停**（`status: paused` + `paused_by: stale`）并在自动记录里写明；`goalkit resume` 一条命令恢复 | 无；胶囊会显示 ⏸，不会静默消失 |
+| 换账号 / 换会话继续同一目标 | 在**同一项目目录**发消息即可；账本按目录接管，本会话轮次从 0 起算，累计继续 | 换账号不共享会话（conversation-id 属于账号），但目标不受影响 |
 | 干到一半被打断，账本没记 | 新会话看到"未勾选"，仍会要求继续 | 可能重做；靠 3 轮无进展熔断止损 |
 | 活干完了但没落盘 | 同上，要求补证据 / 勾选 | 需要补 `done`，否则下一轮还会被拉回 |
 | 无关对话，但项目里有**新鲜**的 active 账本 | **会接管** | 剩余风险：钩子看不见"你这句话是不是在说这件事" |
 
-最后一行是唯一还会误驱动的场景。缓解手段只有三个：任务结束就写 `status: done`、临时 `touch .goal-state/STOP`、或把 `stale_after_hours` 调小。没有做"用对话内容猜意图"的匹配——误判的代价比收益大。
+最后一行是唯一还会误驱动的场景。缓解手段：任务结束就写 `status: done`、临时 `touch .goal-state/STOP`、或把 `stale_after_hours` 调小。没有做"用对话内容猜意图"的匹配——误判的代价比收益大。
 
 ## 用户级安装：会不会误触发
 
@@ -213,7 +214,9 @@ goal: 一句话目标
 status: active          # active | paused | blocked（done 由钩子写）
 closed_by: ""           # hook = 钩子核实后收口；空 = 手改
 closed_at: ""           # 钩子收口时写日期
-max_rounds: 50          # 单会话轮次上限
+paused_by: ""           # stale / budget：自动暂停的原因（goalkit resume 清除）
+max_rounds: 50          # 单会话轮次上限（换会话重置）
+max_total_rounds: 0     # 跨会话累计上限，0 = 不限；到顶自动暂停
 used: 0                 # 本会话轮次（钩子维护）
 total_used: 0           # 累计轮次（钩子维护）
 no_progress_limit: 3    # 连续 N 轮无新东西即熔断
@@ -458,11 +461,23 @@ transcript 文件名、也是钩子的 `session_id`，两条链路终于有同�
   实测宿主管道里的中文路径会被写成 `D:\09_鑷?鍔ㄥ寲宸ュ叿`（UTF-8 字节按 GBK 解码），
   `isdir()` 失败会让胶囊整枚消失——这是与全局指针独立的第二个缺陷。
 
+## v1.25.0：跨账号续跑与过期自动化
+
+| 改动 | 说明 |
+| --- | --- |
+| `max_total_rounds` | 跨会话累计上限（0 = 不限）。换账号、换会话都不重置；到顶自动 `paused` + `paused_by: budget`，胶囊显示 ⏸，不会静默放行 |
+| 过期自动暂停 | 账本超过 `stale_after_hours`（默认 72h）没动，不再"静默不接管"，而是写 `status: paused` + `paused_by: stale`，并在自动记录里写明恢复命令 |
+| `goalkit resume` | 一条命令把 `paused`（过期 / 预算 / 手停）拉回 `active`，清掉 `paused_by` / `paused_at` / `closed_*`，过期计时随之重置 |
+| 状态表 | 设了总上限时多一行 `总轮次 8/200（跨会话累计）` |
+
+背景：conversation-id 是**账号级**的（本机 7 个账号、745 个会话，两两交集为 0），换账号后旧会话不可见。
+目标本身按项目目录走，不受影响；但每会话的 `max_rounds` 会重置，故补了跨会话封顶。
+
 ## 十条护栏
 
 | # | 护栏 | 触发 |
 | --- | --- | --- |
-| 1 | 轮次上限 | `used >= max_rounds` |
+| 1 | 轮次上限 | `used >= max_rounds`（本会话）或 `total_used >= max_total_rounds`（跨会话） |
 | 2 | 时间预算 | 超过 `deadline_minutes` |
 | 3 | 无进展熔断 | 连续 `no_progress_limit` 轮无新动作、账本也没变 |
 | 4 | 证据对账 | 验收项全勾但证据条数不足 |
@@ -611,6 +626,7 @@ v1.10.0 之前所有判定都在一个 1138 行的 `goal_gate.py` 里。现在�
 goalkit status          # 一屏看清进度（只读）
 goalkit check           # 干跑：会怎么判
 goalkit run             # 跑「## 验收命令」并记录
+goalkit resume          # 把 paused / 过期自动暂停的账本拉回 active
 goalkit trust           # 授权本账本的 verify / 验收命令（改命令后需重跑）
 goalkit doctor          # 体检：注册 / 解释器 / 触发记录
 goalkit doctor live     # 体检 + 实时对账

@@ -43,6 +43,7 @@ def view(goal, active_count=1):
         "round": used,
         "round_total": max(used, total_used),
         "max_rounds": cap,
+        "max_total": int(goal.get("max_total") or 0),
         "checked": checked,
         "total": total,
         "left": left,
@@ -77,7 +78,10 @@ def panel_text(v):
 
 def meta_line(v):
     cap = "∞" if not v["max_rounds"] else str(v["max_rounds"])
-    if (v.get("round_total") or 0) > v["round"]:
+    if v.get("max_total"):
+        head = "累计 %d/%d 轮（本会话 %d/%s）" % (v.get("round_total") or 0, v["max_total"],
+                                              v["round"], cap)
+    elif (v.get("round_total") or 0) > v["round"]:
         head = "累计 %d 轮（本会话 %d/%s）" % (v["round_total"], v["round"], cap)
     elif v["max_rounds"]:
         head = "第 %d / %s 轮" % (v["round"], cap)

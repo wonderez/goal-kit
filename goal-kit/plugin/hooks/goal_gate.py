@@ -129,11 +129,21 @@ def main():
         if ctx["verdict"] == "block":
             chosen = ctx
             break
-        if ctx["mark"] in ("done", "exhausted", "stalled", "paused"):
+        if ctx["mark"] in ("done", "exhausted", "stalled", "paused", "expired"):
             if ctx["mark"] == "done":
                 ctx["body"] = append_line(
                     ctx["body"], AUTO_SECTION,
                     "- [auto] 第 %d 轮 · 收口：验收项全勾且证据对齐" % max(ctx["used"], 1))
+            elif ctx["mark"] == "expired":
+                ctx["body"] = append_line(
+                    ctx["body"], AUTO_SECTION,
+                    "- [auto] 账本 %.0f 小时未更新，已自动暂停；继续跑 `goalkit resume`"
+                    % ctx["age_h"])
+            elif ctx.get("budget_total"):
+                ctx["body"] = append_line(
+                    ctx["body"], AUTO_SECTION,
+                    "- [auto] 总轮次用尽（%d/%d），已暂停；调大 `max_total_rounds` 后跑 `goalkit resume`"
+                    % (ctx["total_used"], ctx["max_total"]))
             elif not ctx.get("melted"):
                 ctx["body"] = append_line(
                     ctx["body"], AUTO_SECTION,

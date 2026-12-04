@@ -348,6 +348,9 @@ def status_mode(argv):
         print("  %s %d/%d     %s %d/%d" % (
             pad("无进展", 6), ctx["stall"], ctx["noprog"],
             pad("同调用失败", 6), ctx["streak"], ctx["retry"]))
+        if ctx.get("max_total"):
+            print("  %s %s（跨会话累计）" % (pad("总轮次", 6),
+                                         rounds_text(ctx["total_used"], ctx["max_total"])))
         if ctx["boundary"]:
             print("  %s %s" % (pad("边界", 6), cut(ctx["boundary"], 62)))
         if ctx.get("unverified_close"):

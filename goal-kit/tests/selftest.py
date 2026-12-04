@@ -749,18 +749,28 @@ def case_foreign():
 
 
 def case_stale():
-    """中断很久的账本，新会话不自动接管；touch 一下或关掉阈值才恢复。"""
+    """中断很久的账本：自动暂停（不驱动新会话），`goalkit resume` 后恢复接管。"""
     d1 = tempfile.mkdtemp(prefix="goal-k2-")
     d2 = tempfile.mkdtemp(prefix="goal-l2-")
     try:
         p1 = make_goal(d1)
         old = time.time() - 100 * 3600
         os.utime(p1, (old, old))
-        blocked, _ = stop(d1)
+        blocked, out = stop(d1)
         text = open(p1, encoding="utf-8").read()
         check("过期账本：不接管", blocked is False, text[:80])
-        check("过期账本：不改写状态", field(d1, "status") == "active", field(d1, "status"))
+        check("过期账本：自动暂停",
+              field(d1, "status") == "paused" and field(d1, "paused_by") == "stale",
+              (field(d1, "status"), field(d1, "paused_by")))
         check("过期账本：不计数", field(d1, "used") == "0", field(d1, "used"))
+        check("过期账本：写明恢复方式",
+              "goalkit resume" in text and "自动暂停" in text, text[-200:])
+
+        subprocess.run([PY, os.path.join(KIT, "hooks", "gk_cli.py"), "resume", "--goal", p1],
+                       capture_output=True, text=True, cwd=d1, encoding="utf-8")
+        check("resume：拉回 active", field(d1, "status") == "active", field(d1, "status"))
+        blocked, _ = stop(d1)
+        check("resume：恢复接管", blocked is True)
 
         p2 = make_goal(d2)
         content = open(p2, encoding="utf-8").read().replace("stale_after_hours: 72", "stale_after_hours: 0")
@@ -771,6 +781,28 @@ def case_stale():
     finally:
         shutil.rmtree(d1, ignore_errors=True)
         shutil.rmtree(d2, ignore_errors=True)
+
+
+def case_max_total():
+    """max_total_rounds：跨会话累计封顶，换账号不会重置总预算。"""
+    d = tempfile.mkdtemp(prefix="goal-mt-")
+    try:
+        p = make_goal(d)
+        s = open(p, encoding="utf-8").read().replace("max_total_rounds: 0", "max_total_rounds: 2")
+        open(p, "w", encoding="utf-8", newline="\n").write(s)
+        b1, _ = stop(d)
+        b2, _ = stop(d)
+        b3, out = stop(d)
+        text = read_goal(d)
+        check("总轮次：前两轮正常拦", b1 is True and b2 is True, (b1, b2))
+        check("总轮次：达到上限后放行", b3 is False, out[:120])
+        check("总轮次：暂停并写明原因",
+              field(d, "status") == "paused" and field(d, "paused_by") == "budget"
+              and "总轮次用尽" in text,
+              (field(d, "status"), field(d, "paused_by")))
+        check("总轮次：累计停在 2", field(d, "total_used") == "2", field(d, "total_used"))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def case_gate_cmd():
@@ -2011,6 +2043,7 @@ if __name__ == "__main__":
     case_deference()
     case_foreign()
     case_stale()
+    case_max_total()
     case_gate_cmd()
     case_gate_required()
     case_heartbeat()

@@ -130,6 +130,7 @@ def _read_goal_uncached(path):
         "used": int(fget(fm, "used", "0") or 0),
         "total_used": int(fget(fm, "total_used", "0") or 0),
         "max_rounds": int(fget(fm, "max_rounds", "50") or 0),
+        "max_total": int(fget(fm, "max_total_rounds", "0") or 0),
         "opened": opened,
         "checked": checked,
         "total": opened + checked,

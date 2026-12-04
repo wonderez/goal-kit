@@ -23,7 +23,7 @@ CASES = [
     "case_vague_check", "case_blocked", "case_crlf", "case_read_write", "case_doctor",
     "case_error_alias", "case_session_fallback", "case_gate", "case_no_drift", "case_path_norm",
     "case_live", "case_dup_scope", "case_project_root", "case_deference", "case_foreign",
-    "case_stale", "case_gate_cmd", "case_gate_required", "case_heartbeat", "case_status",
+    "case_stale", "case_max_total", "case_gate_cmd", "case_gate_required", "case_heartbeat", "case_status",
     "case_cli", "case_path_install", "case_path_uninstall", "case_no_gate_cmds",
     "case_uninstall", "case_purge", "case_melt_once", "case_uninstall_missing",
     "case_check_state", "case_gate_fp", "case_doctor_gate", "case_function_call_format",

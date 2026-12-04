@@ -26,6 +26,7 @@ USAGE = """goalkit <command>
   check       干跑：会怎么判（不写盘）
   run         跑「## 验收命令」并记录结果
   trust       授权本账本的 verify / 验收命令（改命令后需重跑）
+  resume      把 paused / 过期自动暂停的账本拉回 active
   doctor      体检：注册 / 解释器 / 触发记录
   live        doctor + 实时对账
   install     透传给 install.py（可带 --scope / --dir / --dry-run）
@@ -43,6 +44,7 @@ USAGE = """goalkit <command>
 示例
   goalkit status
   goalkit run
+  goalkit resume
   goalkit doctor live
   goalkit sync              # 改完源文件后同步到安装位置
   goalkit path --install
@@ -304,6 +306,36 @@ def teardown_cmd():
     return 0
 
 
+def resume_cmd(rest):
+    """把账本从 paused（含过期自动暂停）/ blocked 拉回 active，并清掉收口标记。"""
+    sys.path.insert(0, HERE)
+    from gk_core import find_goal_files
+    from gk_ledger import fget, fset, split_front
+    from gk_state import read_text, save_text
+
+    goal = ""
+    if "--goal" in rest:
+        i = rest.index("--goal")
+        if i + 1 < len(rest):
+            goal = rest[i + 1]
+    files = [os.path.abspath(goal)] if goal else find_goal_files({})
+    if not files:
+        print("没有账本。先 /goal <目标>，或在该目录放一个 GOAL.md")
+        return 1
+    for p in files:
+        fm, body = split_front(read_text(p) or "")
+        if fm is None:
+            print("%s：读不到 frontmatter，跳过" % p)
+            continue
+        old = fget(fm, "status", "active")
+        fm = fset(fm, "status", "active")
+        for k in ("paused_by", "paused_at", "closed_by", "closed_at"):
+            fm = fset(fm, k, "")
+        save_text(p, fm, body)
+        print("%s：%s → active（过期判定已重置）" % (p, old or "?"))
+    return 0
+
+
 def trust_cmd(rest):
     """授权当前账本的 verify / 验收命令（按命令集合哈希；改命令后需重跑）。"""
     sys.path.insert(0, HERE)
@@ -379,6 +411,9 @@ def main():
 
     if cmd == "trust":
         return trust_cmd(rest)
+
+    if cmd == "resume":
+        return resume_cmd(rest)
 
     if cmd == "doctor":
         args = ["--doctor"] + (["--live"] if "live" in rest else [])

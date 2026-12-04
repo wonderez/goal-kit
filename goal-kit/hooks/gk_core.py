@@ -90,6 +90,8 @@ def decide(path, sid, event, dry=False):
         "goal": fget(fm, "goal", "（goal 未填写）"),
         "workspace": fget(fm, "workspace", ""),
         "max_rounds": as_int(fget(fm, "max_rounds", str(DEFAULT_MAX)), DEFAULT_MAX),
+        "max_total": as_int(fget(fm, "max_total_rounds", "0"), 0),
+        "paused_by": fget(fm, "paused_by", "").lower(),
         "noprog": as_int(fget(fm, "no_progress_limit", str(DEFAULT_NOPROG)), DEFAULT_NOPROG),
         "retry": as_int(fget(fm, "retry_limit", str(DEFAULT_RETRY)), DEFAULT_RETRY),
         "deadline": as_int(fget(fm, "deadline_minutes", "0"), 0),
@@ -176,8 +178,14 @@ def decide(path, sid, event, dry=False):
             return ctx
         ctx["reopen"] = True          # 严格模式：done 必须由钩子认定，先退回 active 重判
     elif ctx["status"] != "active":
-        ctx["why"] = ("blocked：等你解锁（看 ## 备注）" if ctx["status"] == "blocked"
-                      else "status=%s" % ctx["status"])
+        if ctx["status"] == "paused" and ctx["paused_by"] == "stale":
+            ctx["why"] = ("账本长时间未更新，已自动暂停（防旧目标驱动新会话）。"
+                          "继续：跑 `goalkit resume`")
+        elif ctx["status"] == "paused" and ctx["paused_by"] == "budget":
+            ctx["why"] = ("总轮次已用尽，账本已暂停。调大 `max_total_rounds` 后跑 `goalkit resume`")
+        else:
+            ctx["why"] = ("blocked：等你解锁（看 ## 备注）" if ctx["status"] == "blocked"
+                          else "status=%s" % ctx["status"])
         return ctx
 
     # 过期判定：中断很久的账本不要在新会话里自动接管，避免"上次没干完"变成"这次被驱动"
@@ -188,8 +196,9 @@ def decide(path, sid, event, dry=False):
         age_h = 0.0
     ctx["age_h"], ctx["stale_h"] = age_h, stale_h
     if stale_h > 0 and age_h > stale_h:
-        ctx["why"] = ("账本已 %.0f 小时未更新（阈值 %d 小时），视为过期不接管。"
-                      "要继续：touch GOAL.md，或把 status 改回 active" % (age_h, stale_h))
+        ctx["mark"] = "expired"
+        ctx["why"] = ("账本已 %.0f 小时未更新（阈值 %d 小时），已自动暂停，避免新会话被旧目标驱动。"
+                      "继续：跑 `goalkit resume`" % (age_h, stale_h))
         return ctx
     if ctx.get("reopen"):
         ctx["status"] = "active"
@@ -287,6 +296,11 @@ def decide(path, sid, event, dry=False):
     if ctx["max_rounds"] > 0 and ctx["used"] >= ctx["max_rounds"]:
         ctx["mark"] = "exhausted"
         ctx["why"] = "轮次用尽 %d/%d" % (ctx["used"], ctx["max_rounds"])
+        return ctx
+    if ctx["max_total"] > 0 and ctx["total_used"] >= ctx["max_total"]:
+        ctx["mark"] = "exhausted"
+        ctx["budget_total"] = True
+        ctx["why"] = "总轮次用尽 %d/%d（跨会话累计）" % (ctx["total_used"], ctx["max_total"])
         return ctx
     if ctx["deadline"] > 0 and ctx["started_at"]:
         used_min = max(int((time.time() - ctx["started_at"]) / 60), 0)
@@ -392,7 +406,17 @@ def persist(ctx):
     keep = as_int(fget(fm, "auto_note_keep", "0"), 0)
     if keep > 0:
         body = trim_auto_notes(body, keep)
-    if ctx["mark"] == "done":
+    if ctx["mark"] == "expired":
+        # 过期自动暂停：写回账本，避免每次 Stop 都重新判一遍；resume 即可恢复
+        fm = fset(fm, "status", "paused")
+        fm = fset(fm, "paused_by", "stale")
+        fm = fset(fm, "paused_at", time.strftime("%Y-%m-%d"))
+    elif ctx.get("budget_total"):
+        # 总轮次封顶：暂停而不是静默放行，胶囊上能看见"已暂停"
+        fm = fset(fm, "status", "paused")
+        fm = fset(fm, "paused_by", "budget")
+        fm = fset(fm, "paused_at", time.strftime("%Y-%m-%d"))
+    elif ctx["mark"] == "done":
         fm = fset(fm, "status", "done")
         fm = fset(fm, "closed_by", "hook")          # 收口由钩子认定，便于区分手改
         fm = fset(fm, "closed_at", time.strftime("%Y-%m-%d"))

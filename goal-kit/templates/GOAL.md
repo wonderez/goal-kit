@@ -3,6 +3,7 @@ goal: 待填写：一句话说清要交付什么
 goalkit: 1
 status: active
 max_rounds: 50
+max_total_rounds: 0
 used: 0
 total_used: 0
 no_progress_limit: 3
