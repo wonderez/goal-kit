@@ -9,7 +9,7 @@ description: 目标驱动工作法。当用户给出一个需要多轮才能完�
 
 ## 每轮固定动作
 
-1. **读账本**：`GOAL.md` 的 `status`、`used / max_rounds`、`## 验收项`、`## 下一步`，以及三段约束：`## 边界`（不许破坏什么）、`## 不可达成`（何时停手）、`## 迭代策略`（失败后怎么换路）。
+1. **读账本**：`GOAL.md` 的 `status`、`used / max_rounds`（本会话）、`total_used / max_total_rounds`（跨会话累计）、`paused_by`、`## 验收项`、`## 下一步`，以及三段约束：`## 边界`（不许破坏什么）、`## 不可达成`（何时停手）、`## 迭代策略`（失败后怎么换路）。`status: paused` 时先按 `paused_by` 处理（见「暂停与恢复」），不要继续干活。
 2. **只挑一格**：第一个未勾选的验收项，或 `## 下一步` 指定的动作。不并行铺开。
 3. **干活**：真跑工具，拿真结果。
 4. **记账**：在 `## 证据` 追加一行，格式
@@ -48,8 +48,9 @@ description: 目标驱动工作法。当用户给出一个需要多轮才能完�
 - **任务面板只是镜子**：`TaskUpdate` 是为了让用户看见进度，不是完成凭证；没证据时不要靠改任务状态"看起来做完了"。
 - **卡住就写 `blocked`**：缺权限、缺输入、前提被证伪 → 把 `status` 改 `paused`，在 `## 备注` 写清卡在哪、需要什么。硬撑比停下更贵。
 - **别连撞三次**：连续 `retry_limit` 次工具报错后，钩子会在 reason 里要求换手段（目前不区分是哪个工具，所以更该自己盯住同一调用是否在重复）。换路径、换工具，或直接 `paused`。
-- **熔断是会话级的**：`exhausted / stalled / paused` 只影响当前会话，不会把账本 `status` 改掉。要重来就删对应的 `.goal-state/<session>.json`。
-- **预算优先**：`used` 接近 `max_rounds` 时先收敛能交的部分，再谈剩下的。
+- **熔断是会话级的**：`exhausted / stalled` 只影响当前会话，不会把账本 `status` 改掉。要重来就删对应的 `.goal-state/<session>.json`。
+- **预算优先**：`used` 接近 `max_rounds`（本会话）或 `total_used` 接近 `max_total_rounds`（跨会话，换账号/换会话不重置）时先收敛能交的部分，再谈剩下的。到顶会写 `status: paused` + `paused_by: budget`，此时停下，调大上限后由用户跑 `goalkit resume`。
+- **暂停不等于完成**：`status: paused` 的账本不会被钩子驱动，胶囊显示 ⏸。别把 `paused` 当 `done`，也别手改回 `active`——按 `paused_by` 走恢复流程。
 - **压缩后先读账本**：上下文被压缩后，`GOAL.md` 是唯一可信状态，不要凭记忆继续，也不要问用户"接下来做什么"——账本里的队列就是答案。
 
 ## 与 HANDOFF 的分工
@@ -60,6 +61,20 @@ description: 目标驱动工作法。当用户给出一个需要多轮才能完�
 
 让用户执行 `touch .goal-state/STOP`（或在已有界面上建同名空文件），比改 `status` 快，也不动账本。
 恢复时删掉它即可。
+
+## 暂停与恢复
+
+账本的 `status: paused` 由三种原因造成，看 `paused_by` 分流：
+
+| `paused_by` | 起因 | 恢复方式 |
+| --- | --- | --- |
+| `budget` | `total_used >= max_total_rounds`（跨会话总轮次到顶） | 调大 `max_total_rounds`，再跑 `goalkit resume` |
+| `stale` | 账本超过 `stale_after_hours`（默认 72h）没动，钩子自动暂停 | 确认还要继续，直接跑 `goalkit resume`（写盘即重置过期计时） |
+| 空（人工暂停） | 卡住写 `paused`、用户手停 | 解除卡点后跑 `goalkit resume`，或在备注写清后由用户决定 |
+
+`goalkit resume` 会清掉 `paused_by` / `paused_at` / `closed_*` 并写回 `status: active`；**由用户执行，不要自己调用**来绕过熔断。
+换账号/换会话后 `used` 从 0 起、`total_used` 继续累计：首轮是基线轮（对齐历史动作、不计进展），从下一轮才真正续跑。
+目标跟着项目目录走，不依赖 conversation-id；新会话的 cwd 必须仍落在项目目录内，否则钩子看不到 `GOAL.md`。
 
 ## 多个目标并存时
 
