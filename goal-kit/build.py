@@ -14,7 +14,8 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXCLUDE_DIRS = {"__pycache__", ".goal-state", ".pytest_cache", ".git", "dist"}
+# docs/ 是本地开发记录（审查/修复报告），不随分发包发布
+EXCLUDE_DIRS = {"__pycache__", ".goal-state", ".pytest_cache", ".git", "dist", "docs"}
 EXCLUDE_EXT = (".pyc", ".pyo", ".bak", ".tmp")
 EXCLUDE_NAMES = {"goal-kit.zip", ".DS_Store"}
 
